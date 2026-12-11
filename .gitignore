@@ -1,0 +1,44 @@
+# ================= Keil 构建产物（每次编译都会变，不入库） =================
+Project/Objects/
+Project/Listings/
+Project/DebugConfig/
+Project/RTE/
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.map
+*.lnp
+*.dep
+*.htm
+*.lst
+*.sct
+*.iex
+*.build_log.htm
+
+# Keil 每个用户自己的窗口布局/调试设置
+*.uvguix.*
+*.uvguix
+JLinkLog.txt
+JLinkSettings.ini
+
+# ================= 备份 / 临时文件 =================
+*.bak
+*.bak2
+*.bak3
+*.orig
+*.tmp
+.tmp/
+~$*
+
+# PC 单测的编译产物（tests/*.c 才是源文件）
+tests/build/
+*.exe
+
+# ================= 编辑器 / 系统 =================
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
