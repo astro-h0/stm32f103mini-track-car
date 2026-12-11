@@ -52,6 +52,9 @@ static uint8_t     s_fault;       /* 故障码，0 正常；见 fault() 调用�
  * 编译器看到常量会自己把死分支优化掉，不影响代码体积。 */
 static const uint8_t s_debug_mode = (uint8_t)DEBUG_FULL_SPEED;
 
+/* 调试模式是否自动掉头：0=只循迹（master 用），1=计满圈数掉头（turn-test 合并后用）。 */
+static const uint8_t s_dbg_uturn = (uint8_t)DEBUG_UTURN_ENABLE;
+
 /* ---------------- 内部函数 ---------------- */
 
 /** 切状态：统一记录进入时刻，供超时与指示动画使用。 */
@@ -533,11 +536,14 @@ static void step(uint32_t now)
              * （CROSS_BLACK_MS=0，不做“黑够久”的时间过滤）。
              * 复位要的是“不再是三路全黑”（压回车道线 m=2 就算），
              * 不是全白——黑线赛道上永远不会全白，写成全白只能计到 1 圈。
-             * 十字本身直行通过；计满 DEBUG_UTURN_LAPS 圈就地掉头。 */
+             * 十字本身直行通过。
+             * 掉头由 DEBUG_UTURN_ENABLE 决定：master 上是 0（纯循迹，只计数
+             * 给串口看），1 才在计满 DEBUG_UTURN_LAPS 圈时就地掉头。 */
             if (ev) {
                 s_fwd_cnt++;
-                if (s_fwd_cnt >= (uint8_t)DEBUG_UTURN_LAPS) {
-                    start_uturn(now);  /* 2 圈到点：刹停 -> 原地掉头 */
+                if (s_dbg_uturn &&
+                    s_fwd_cnt >= (uint8_t)DEBUG_UTURN_LAPS) {
+                    start_uturn(now);  /* 圈数到点：刹停 -> 原地掉头 */
                     break;
                 }
             }

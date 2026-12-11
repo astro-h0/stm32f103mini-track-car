@@ -125,6 +125,7 @@ int main(void)
     feed(0x07u, 300u);                        /* 一直压着同一条十字：不重复计数 */
     CHECK(app_fwd_laps() == 1);
 
+#if DEBUG_UTURN_ENABLE
     /* ---- 5) 第 2 圈：计满就刹停原地掉头 ---- */
     feed(0x02u, 400u);                        /* 离开十字，重新武装 */
     feed(0x07u, 40u);
@@ -149,6 +150,29 @@ int main(void)
     CHECK(app_fault_code() == 0);
     CHECK(stub_pwm(0) == straight());
     CHECK(stub_pwm(1) == straight());
+#else
+    /* ---- 5) 只循迹：计到第 2 圈也不掉头，继续跑 ---- */
+    feed(0x02u, 400u);
+    feed(0x07u, 40u);
+    CHECK(app_fwd_laps() == 2);
+    CHECK(app_state() == ST_RUN_FWD);         /* 关键：不进入掉头 */
+    CHECK(stub_pwm(0) == straight());
+    CHECK(stub_pwm(1) == straight());
+
+    /* 第 3 圈、再多跑几圈也照样循迹，绝不掉头 */
+    feed(0x02u, 400u);
+    feed(0x07u, 40u);
+    CHECK(app_fwd_laps() == 3);
+    CHECK(app_state() == ST_RUN_FWD);
+    CHECK(stub_pwm(0) == straight());
+
+    /* ---- 6) 丢线 3 秒：不停车、不报故障 ---- */
+    feed(0x00u, 3000u);
+    CHECK(app_state() == ST_RUN_FWD);
+    CHECK(app_fault_code() == 0);
+    CHECK(stub_pwm(0) == straight());
+    CHECK(stub_pwm(1) == straight());
+#endif
 
     /* ---- 7) 按键不再有任何作用：按住 1s 也照跑 ---- */
     stub_set_key(1);
