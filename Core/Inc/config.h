@@ -233,5 +233,14 @@
 #define BEEP_ACTIVE_LOW        1
 #define BEEP_DONE_MS           5000u
 
+/* ===================== 13. 题目二：OLED 与启动键 ===================== */
+/*
+ * 0.96 寸 SSD1306（128x64，I2C 四线），接 I2C1：PB6=SCL / PB7=SDA。
+ * 地址默认 0x3C（模块背面丝印；个别模块是 0x3D，屏幕不亮就把这里改掉）。
+ * 只做写（先发命令字节 0x00，再发数据字节 0x40），不读屏、不接 ACK 重试。
+ */
+#define OLED_I2C_ADDR          0x3Cu
+#define OLED_I2C_HZ            400000u  /* I2C 速率：400k 快模式，36MHz APB1 下 CCR=45 */
+#define KEY_DEBOUNCE_MS        20u      /* 板载 KEY1（PA0）消抖窗口 */
 
 #endif /* CONFIG_H */

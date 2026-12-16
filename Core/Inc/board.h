@@ -34,6 +34,19 @@ void     beep_set(int on);
 /** 自接按键（PB5，低有效）：按下返回 1。当前流程未使用，预留给“开始/暂停”。 */
 int      key_pressed(void);
 
+/** 板载 KEY1（PA0，低有效）：题目二“按下启动键开始寻迹并计时”用；按下返回 1，未消抖。 */
+int      key_start_pressed(void);
+
+/* ---- OLED 用的 I2C1（PB6=SCL / PB7=SDA） ---- */
+/** 初始化 I2C1 与 PB6/PB7 复用开漏，速率取 config.h 的 OLED_I2C_HZ。board_init() 已自动调用。 */
+void     board_i2c_init(void);
+
+/**
+ * 阻塞式 I2C 写：向 7 位地址 addr7 连续写 len 字节。
+ * @return 0=成功；-1=总线忙/超时/NACK（模块没接或线松时，调用方丢掉这帧继续跑）。
+ */
+int      board_i2c_write(uint8_t addr7, const uint8_t *buf, uint16_t len);
+
 /* ---- 电池 ---- */
 /** 电池电压（mV）：本车不接分压（PC1 给蜂鸣器），固定返回 0，接口保留。 */
 uint16_t battery_mv(void);

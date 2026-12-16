@@ -12,6 +12,8 @@
  *   PA9/PA10 -> USART1 调试串口 115200-8-N-1
  *   PC2  -> 板载 LED1，低电平亮
  *   PB5  -> 自接按键（低有效，当前流程未用，预留）
+ *   PA0  -> 板载 KEY1（低有效），“按下启动键开始寻迹”用它（key_start_pressed）
+ *   PB6/PB7 -> OLED I2C1（SCL/SDA），SSD1306 0x3C（见 config.h）
  *   PC1  -> 蜂鸣器（野火 MINI 底板 J7 31-32 跳帽；低电平响，见 config.h）
  *
  * 时钟假定
@@ -57,6 +59,12 @@
  * board_init 里的 GPIO 配置和 key_pressed() 都跟着走。 */
 #define KEY_GPIO  GPIOB
 #define KEY_BIT   5u
+
+/* ---- 板载 KEY1（启动键）----
+ * 题目二：小车放在起始位，按下启动键立即开始计时 + 起步。
+ * 野火 MINI 的 KEY1 = PA0（内部上拉，按下读到 0）。 */
+#define KEY_START_GPIO  GPIOA
+#define KEY_START_BIT   0u
 
 /* ===================== 时间基准（1ms 节拍） =====================
  * s_ms 由 SysTick 中断每 1ms 自增一次；主循环只读。
@@ -285,6 +293,10 @@ void board_init(void)
     gpio_cfg(KEY_GPIO, KEY_BIT, 0x8);
     KEY_GPIO->ODR |= (1u << KEY_BIT);
 
+    /* 板载 KEY1（PA0）：上拉输入，题目二的启动键 */
+    gpio_cfg(KEY_START_GPIO, KEY_START_BIT, 0x8);
+    KEY_START_GPIO->ODR |= (1u << KEY_START_BIT);
+
     /* 蜂鸣器：推挽输出，上电默认静音（MINI 底板：J7 31-32 跳帽盖好才有声） */
     gpio_cfg(BEEP_GPIO, BEEP_BIT, 0x2);
 #if BEEP_ACTIVE_LOW
@@ -298,6 +310,9 @@ void board_init(void)
     GPIOC->BSRR = (1u << 2);
 
     tim3_pwm_init();
+
+    /* OLED 用的 I2C1（PB6=SCL / PB7=SDA，400kHz） */
+    board_i2c_init();
 
 #if BOARD_OWNS_SYSTICK
     (void)SysTick_Config(CLK_HZ / 1000u);
@@ -331,6 +346,12 @@ void beep_set(int on)
 int key_pressed(void)
 {
     return ((KEY_GPIO->IDR & (1u << KEY_BIT)) == 0u);
+}
+
+/** 板载 KEY1（PA0，低有效）：题目二的启动键，未消抖（消抖在 app.c）。 */
+int key_start_pressed(void)
+{
+    return ((KEY_START_GPIO->IDR & (1u << KEY_START_BIT)) == 0u);
 }
 
 /* ===================== 电池 ===================== */
@@ -388,4 +409,87 @@ int bsp_ir_read(uint8_t idx)
         return 0;
     }
     return (int)((GPIOA->IDR >> (1u + idx)) & 1u);
+}
+
+/* ===================== I2C1（PB6=SCL / PB7=SDA，400kHz） =====================
+ * 只实现 OLED 需要的阻塞写：START -> 地址(W) -> N 字节 -> STOP。
+ * 总线挂死/模块没接时全部走超时返回 -1，调用方（display.c）丢帧继续跑，
+ * 绝不在 BSP 里死等——5ms 控制环不能被一块屏拖崩。
+ */
+#define I2C_TIMEOUT_LOOPS  20000u
+
+static int i2c_wait_flag(volatile uint16_t *sr, uint16_t flag)
+{
+    uint32_t n = I2C_TIMEOUT_LOOPS;
+    while (((*sr) & flag) == 0u) {
+        if (--n == 0u) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/** 初始化 I2C1：PB6/PB7 复用开漏，400kHz（APB1=36MHz）。board_init 已调用。 */
+void board_i2c_init(void)
+{
+    /* PB6/PB7：复用开漏 50MHz（CNF=11, MODE=11 -> 0xF） */
+    gpio_cfg(GPIOB, 6, 0xF);
+    gpio_cfg(GPIOB, 7, 0xF);
+
+    RCC->APB1ENR |= RCC_APB1ENR_I2C1EN;
+
+    I2C1->CR1 = 0;                                      /* 配置期间先关 */
+    I2C1->CR2 = (uint16_t)(CLK_HZ / 2000000u);          /* APB1 = HCLK/2 = 36MHz */
+    I2C1->CCR = (uint16_t)((CLK_HZ / 2u) / (2u * 400000u));  /* 400kHz -> 45 */
+    I2C1->TRISE = (uint16_t)(((CLK_HZ / 2u) / 1000000u) * 3u / 10u + 1u); /* 12 */
+    I2C1->CR1 = (1u << 0);                              /* PE */
+}
+
+/** 向 7 位地址 addr7 连续写 len 字节，返回 0=成功 / -1=超时或 NACK。 */
+int board_i2c_write(uint8_t addr7, const uint8_t *buf, uint16_t len)
+{
+    uint16_t i;
+    uint32_t n;
+
+    if ((I2C1->CR1 & (1u << 0)) == 0u) {
+        board_i2c_init();
+    }
+
+    /* 上次异常可能留下 BUSY：等空闲，超时就软复位 I2C1 */
+    n = I2C_TIMEOUT_LOOPS;
+    while ((I2C1->SR2 & (1u << 1)) != 0u) {
+        if (--n == 0u) {
+            I2C1->CR1 |= (1u << 15);       /* SWRST */
+            I2C1->CR1 &= ~(1u << 15);
+            return -1;
+        }
+    }
+
+    I2C1->CR1 |= (1u << 8);                /* START */
+    if (i2c_wait_flag(&I2C1->SR1, (1u << 0)) != 0) {   /* SB */
+        I2C1->CR1 |= (1u << 9);
+        return -1;
+    }
+
+    I2C1->DR = (uint8_t)((uint8_t)(addr7 << 1) | 0u);
+    if (i2c_wait_flag(&I2C1->SR1, (1u << 1)) != 0) {   /* ADDR */
+        I2C1->CR1 |= (1u << 9);
+        return -1;
+    }
+    (void)I2C1->SR2;                       /* 读 SR2 清 ADDR */
+
+    for (i = 0; i < len; i++) {
+        if (i2c_wait_flag(&I2C1->SR1, (1u << 7)) != 0) { /* TXE */
+            I2C1->CR1 |= (1u << 9);
+            return -1;
+        }
+        I2C1->DR = buf[i];
+    }
+
+    if (i2c_wait_flag(&I2C1->SR1, (1u << 2)) != 0) {   /* BTF */
+        I2C1->CR1 |= (1u << 9);
+        return -1;
+    }
+    I2C1->CR1 |= (1u << 9);                /* STOP */
+    return 0;
 }
