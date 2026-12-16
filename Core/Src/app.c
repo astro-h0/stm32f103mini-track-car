@@ -1,9 +1,11 @@
 /**
  * @file    app.c
- * @brief   业务状态机：上电自检 -> 5s 延时 -> 正向跑圈 -> 原地掉头 -> 反向跑圈 -> 斜坡停车 -> 完成。
+ * @brief   业务状态机：上电自检 -> 等 K1/5s 兜底起步（计时开始）-> 正向跑圈 -> 原地掉头
+ *          -> 反向跑圈 -> 斜坡停车 -> 完成（停表）。
  *
  * 控制要求对应的状态路径（固定流程，无模式切换）：
- *   要求1：ST_INIT（自检/可选低压判断，INIT_MS）-> ST_ARM（5s 延时：蜂鸣器连续响 + LED 1Hz 闪）
+ *   要求1：ST_INIT（自检/可选低压判断，INIT_MS）-> ST_ARM（蜂鸣 + LED 1Hz 闪；
+ *          按下板载 K1 后消抖 KEY_DEBOUNCE_MS 即起步，未按则 START_DELAY_MS 后自动起步）
  *   要求2：ST_RUN_FWD 计满 TARGET_FWD=2 圈 -> ST_UTURN（原地掉头：先抱死再差速旋转）
  *   要求3：ST_UTURN 完成 -> ST_RUN_REV 计满 TARGET_REV=2 圈 -> ST_STOP
  *          （减速->抱死->滑行）-> ST_DONE（LED 常亮 + 蜂鸣 5s）；末圈最后 65% 行程
@@ -21,6 +23,27 @@
 #include "lap_counter.h"
 #include "selftest.h"
 #include "telemetry.h"
+#include "display.h"
+#include "run_timer.h"
+
+/* ---------------------------------------------------------------------------
+ * PC 测试兜底（仅 GCC 主机构建）：app.c 现在要调 OLED/计时器，但 tests 的
+ * 链接清单里没有 display.c/run_timer.c，stub_board.c 也没有 key_start_pressed。
+ * 这里给弱符号，只为让既有 PC 测试继续链接；强定义（真实模块/板级实现）
+ * 一律覆盖它。Keil（__CC_ARM / __ARMCC_VERSION）下这段整体不编译——所以
+ * 固件工程若忘了把 display.c、run_timer.c 加进 uvprojx，会直接链接报错，
+ * 而不是“静默黑屏”。
+ * ------------------------------------------------------------------------- */
+#if defined(__GNUC__) && !defined(__ARMCC_VERSION) && !defined(__CC_ARM)
+__attribute__((weak)) void display_init(void) {}
+__attribute__((weak)) void display_show_time(uint32_t elapsed_ms) { (void)elapsed_ms; }
+__attribute__((weak)) void display_show_status(const char *str) { (void)str; }
+__attribute__((weak)) void run_timer_reset(void) {}
+__attribute__((weak)) void run_timer_start(uint32_t now_ms) { (void)now_ms; }
+__attribute__((weak)) void run_timer_stop(uint32_t now_ms) { (void)now_ms; }
+__attribute__((weak)) uint32_t run_timer_elapsed_ms(uint32_t now_ms) { (void)now_ms; return 0u; }
+__attribute__((weak)) int key_start_pressed(void) { return 0; }
+#endif
 
 /* ---------------- 运行期状态 ---------------- */
 static app_state_t s_state;       /* 当前状态 */
@@ -47,6 +70,14 @@ static int16_t     s_stop_v;      /* 停车斜坡起始速度 */
 
 static uint8_t     s_fault;       /* 故障码，0 正常；见 fault() 调用处 */
 
+static uint32_t    s_disp_next;   /* 下一次刷新 OLED 的时刻（ms） */
+static uint16_t    s_key_hold;    /* K1 连续按下的控制拍数（软件消抖） */
+static uint8_t     s_done_shown;  /* ST_DONE 的停表/状态条只做一次 */
+
+/* K1 消抖：把 KEY_DEBOUNCE_MS 换成控制拍数（向上取整，最小 1 拍）。 */
+#define ARM_KEY_TICKS \
+    ((uint16_t)((KEY_DEBOUNCE_MS + CONTROL_PERIOD_MS - 1u) / CONTROL_PERIOD_MS))
+
 /* 调试模式开关的运行期副本：只为了让两条分支都参与编译（否则没走到的
  * 那段会被编译器判成“定义了没用”，Keil 报 #177-D、gcc -Werror 直接失败）。
  * 编译器看到常量会自己把死分支优化掉，不影响代码体积。 */
@@ -72,6 +103,8 @@ static void fault(uint8_t code, uint32_t now)
                                * 看着像“还在输出”，实际电机早已断电 */
     s_pwm_r = 0;
     beep_set(0);
+    run_timer_stop(now);          /* 故障即停表：显示冻结在出错时刻 */
+    display_show_status("FAULT");
     s_fault = code;
     go(ST_FAULT, now);
 }
@@ -110,6 +143,19 @@ static void enter_run_fwd(uint32_t now)
     s_lap_t0  = now;
     s_lap_ref = LAP_GUESS_MS;     /* 还没跑过，先用猜测值 */
     go(ST_RUN_FWD, now);
+}
+
+/**
+ * 起跑：启动计时、点亮状态条、进入正向循迹。
+ *
+ * 计时器是单次语义（run_timer_start 重复调用无副作用），所以 K1 与
+ * START_DELAY_MS 兜底谁先到都可以安全调用。
+ */
+static void start_run(uint32_t now)
+{
+    run_timer_start(now);
+    display_show_status("RUN");
+    enter_run_fwd(now);
 }
  
 /**
@@ -512,20 +558,35 @@ static void step(uint32_t now)
             if (mv >= 3000u && mv < BAT_LOW_MV) {
                 fault(1, now);
             } else if (s_debug_mode) {
-                enter_run_fwd(now);   /* 起跑（enter_run_fwd 里顺手关蜂鸣器） */
+                start_run(now);       /* 起跑（enter_run_fwd 里顺手关蜂鸣器） */
             } else {
+                s_key_hold = 0;       /* 进倒计时前清掉残留按键计数 */
                 go(ST_ARM, now);
             }
         }
         break;
 
     case ST_ARM:
-        /* 正式流程专用：蜂鸣器持续响 5s 提示“即将启动”，LED 500ms 翻转，
-         * 满 5s 自动起步。调试模式不经过这里（上电自检完就跑）。 */
+        /* 正式流程专用：蜂鸣器响提示“即将启动”，LED 500ms 翻转。
+         * 起跑有两种触发：
+         *   1) 按下板载 K1（PA0）并稳定 KEY_DEBOUNCE_MS —— 计时器同一拍启动；
+         *   2) K1 一直没按，满 START_DELAY_MS 自动起步（保留原行为，
+         *      台面调试不接按键也能跑，既有 PC 测试的时序也不变）。 */
         beep_set(1);
         led_set((((now - s_enter) / 500u) & 1u) ? 1 : 0);
+        if (key_start_pressed()) {
+            if (s_key_hold < ARM_KEY_TICKS) {
+                s_key_hold++;
+            }
+            if (s_key_hold >= ARM_KEY_TICKS) {
+                start_run(now);
+                break;
+            }
+        } else {
+            s_key_hold = 0;
+        }
         if (now - s_enter >= START_DELAY_MS) {
-            enter_run_fwd(now);
+            start_run(now);
         }
         break;
 
@@ -571,6 +632,12 @@ static void step(uint32_t now)
         break;
 
     case ST_DONE:
+        /* 停稳落定：冻结计时器并更新状态条（只做一次，之后冻结显示）。 */
+        if (!s_done_shown) {
+            s_done_shown = 1u;
+            run_timer_stop(now);
+            display_show_status("STOP");
+        }
         motor_coast();            /* 到点后保持滑行，LED 常亮表示完成 */
         led_set(1);
         /* 停稳后蜂鸣器再响 BEEP_DONE_MS（5s），之后静音 */
@@ -613,12 +680,19 @@ void app_init(void)
     s_rev_cnt  = 0;
     s_lap_ref  = LAP_GUESS_MS;
     s_turn_phase = 0;
+    s_key_hold = 0;
+    s_done_shown = 0;
 
     {
         uint32_t now = millis();
         s_next   = now;
         s_lap_t0 = now;
+        s_disp_next = now;
         telemetry_init(now);
+        display_init();           /* I2C 已在 board_init() 里就绪 */
+        run_timer_reset();
+        display_show_time(0u);    /* 上电即显示 00.000 */
+        display_show_status("READY");
         go(ST_INIT, now);
     }
 
@@ -641,6 +715,13 @@ void app_tick(void)
     }
 
     step(now);
+
+    /* OLED 时间每 TELEMETRY_PERIOD_MS(100ms) 刷一次：控制拍 5ms，没必要每拍重画。
+     * 停表后 run_timer_elapsed_ms 返回冻结值，继续刷也不会变。 */
+    if ((int32_t)(now - s_disp_next) >= 0) {
+        s_disp_next += TELEMETRY_PERIOD_MS;
+        display_show_time(run_timer_elapsed_ms(now));
+    }
 }
 
 /** 供调试/显示当前状态。 */
