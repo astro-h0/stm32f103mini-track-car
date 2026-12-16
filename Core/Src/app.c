@@ -6,6 +6,8 @@
  * 控制要求对应的状态路径（固定流程，无模式切换）：
  *   要求1：ST_INIT（自检/可选低压判断，INIT_MS）-> ST_ARM（蜂鸣 + LED 1Hz 闪；
  *          按下板载 K1 后消抖 KEY_DEBOUNCE_MS 即起步，未按则 START_DELAY_MS 后自动起步）
+ *   调试模式（DEBUG_FULL_SPEED=1，默认）：上电即纯循迹、一直跑不掉头；计时器不自动开，
+ *          按下 K1 才开始走表（车不受影响），OLED 时间区随之更新。
  *   要求2：ST_RUN_FWD 计满 TARGET_FWD=2 圈 -> ST_UTURN（原地掉头：先抱死再差速旋转）
  *   要求3：ST_UTURN 完成 -> ST_RUN_REV 计满 TARGET_REV=2 圈 -> ST_STOP
  *          （减速->抱死->滑行）-> ST_DONE（LED 常亮 + 蜂鸣 5s）；末圈最后 65% 行程
@@ -558,7 +560,11 @@ static void step(uint32_t now)
             if (mv >= 3000u && mv < BAT_LOW_MV) {
                 fault(1, now);
             } else if (s_debug_mode) {
-                start_run(now);       /* 起跑（enter_run_fwd 里顺手关蜂鸣器） */
+                /* 调试模式 = 纯循迹（默认 DEBUG_UTURN_ENABLE=0 不掉头、不停车）。
+                 * 车照旧上电即循迹，但计时器不自动开：等按下 K1 再起表，
+                 * 屏上先显示 00.000，状态条 GO；K1 见 ST_RUN_FWD 分支。 */
+                enter_run_fwd(now);
+                display_show_status("GO");
             } else {
                 s_key_hold = 0;       /* 进倒计时前清掉残留按键计数 */
                 go(ST_ARM, now);
@@ -593,6 +599,20 @@ static void step(uint32_t now)
     case ST_RUN_FWD:
         if (s_debug_mode) {
             led_set(1);               /* LED 常亮 = 正在跑 */
+            /* 纯循迹 + K1 计秒：车一直循迹，按下板载 K1（PA0）稳定
+             * KEY_DEBOUNCE_MS 后计时器起表；run_timer_start 单次语义，
+             * 之后重复按不会重开。计时只影响 OLED，不影响电机。 */
+            if (key_start_pressed()) {
+                if (s_key_hold < ARM_KEY_TICKS) {
+                    s_key_hold++;
+                }
+                if (s_key_hold >= ARM_KEY_TICKS) {
+                    run_timer_start(now);
+                    display_show_status("RUN");
+                }
+            } else {
+                s_key_hold = 0;
+            }
             /* 记圈：cross_update 在**读到三路全黑的那一拍**就报事件
              * （CROSS_BLACK_MS=0，不做“黑够久”的时间过滤）。
              * 复位要的是“不再是三路全黑”（压回车道线 m=2 就算），
