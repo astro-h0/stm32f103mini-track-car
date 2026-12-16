@@ -591,6 +591,16 @@
               <FilePath>..\Core\Src\app.c</FilePath>
             </File>
             <File>
+              <FileName>display.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\display.c</FilePath>
+            </File>
+            <File>
+              <FileName>run_timer.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\run_timer.c</FilePath>
+            </File>
+            <File>
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\main.c</FilePath>

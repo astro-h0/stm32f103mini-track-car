@@ -17,7 +17,7 @@
     - `app_tick()`：每 `TELEMETRY_PERIOD_MS`(100ms) 刷 `display_show_time(run_timer_elapsed_ms(now))`。
     - GCC 主机构建下为 display/run_timer/key_start_pressed 提供**弱符号兜底**，只为让 `tests/run_tests.sh` 原链接清单继续通过；Keil（`__CC_ARM`/`__ARMCC_VERSION`）下不编译，固件工程漏加两个新 `.c` 会直接链接报错。
   - 临时联调自检（**未提交**，gitignore 的 `tests/build/`）：`k1_check.c`（正式流程 K1/短按/兜底）、`k1_debug.c`（默认流程：上电循迹但 0 计时 → 按 K1 起表 → 15s 循迹不掉头不停车）。
-- 未完成：`Project/*.uvprojx` 按分工禁改，合并时必须由主会话把 `display.c`、`run_timer.c` 加进 Keil 工程（不加会链接失败）。
+- 未完成：无（`Project/BH-F103.uvprojx` 已按用户授权登记 `Core/Src/display.c`、`Core/Src/run_timer.c`，XML 校验通过；Keil 编译需在你机器上执行，见风险 4）。
 - 验证结果（本机 gcc 8.1.0，无 make；均在 `tests/` 下真实执行）：
   - `gcc -std=c99 -Wall -Wextra -Werror -O1 -I../Core/Inc test_run_timer.c ../Core/Src/run_timer.c -o build/test_run_timer && ./build/test_run_timer`
     → `test_run_timer: PASS (26 checks)`
@@ -32,7 +32,7 @@
   1. 驱动按常见 0.96" 模块（`A1` 列重映射 + `C8` COM 反扫）配置，实物方向相反需对调；
   2. 初始化整屏 1024B@400kHz 约 23ms，运行期只发脏窗口 1~3ms；100ms 刷一次；
   3. 字库只到 ASCII 0x7E，非可打印字符显示 `?`；
-  4. 未在 Keil/硬件编译链接，需合并后补整机编译；
+  4. 工程已登记两个新 `.c`（XML 校验通过），但本机没有 armcc，Keil 整机编译链接仍未实际执行，需在 Keil 里 Rebuild 确认；
   5. K1 真机电平/抖动未上板验证（PA0 上拉、按下拉低；软件消抖 20ms）；
   6. 默认构建里计时器起表点由 K1 决定，若实物 K1 接的不是 PA0 或按下为高电平，现象会是“按了不计时”；
   7. 正式流程的停表点（`ST_DONE`）是 b1 旧流程；B3 改一圈流程后需按 `stop_run_is_done()` 复核；K1 逻辑与 B3 重叠，合并以 B3 重写为准。
