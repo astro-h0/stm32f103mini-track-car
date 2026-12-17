@@ -51,12 +51,21 @@ void motor_init(void)
 
 void motor_set(int16_t left, int16_t right)
 {
-    /* 先纠镜像方向，再限幅；乘法溢出在 int 范围内（1000*1 安全） */
-    left  = clamp((int16_t)(left  * MOTOR_L_SIGN), -1000, 1000);
-    right = clamp((int16_t)(right * MOTOR_R_SIGN), -1000, 1000);
+    int16_t ch_l = left;
+    int16_t ch_r = right;
 
-    set_one(0, left);
-    set_one(1, right);
+#if MOTOR_LR_SWAP
+    /* 左右电机通道接反的软件纠正：逻辑左轮指令送到通道 1，逻辑右轮送通道 0 */
+    ch_l = right;
+    ch_r = left;
+#endif
+
+    /* 先纠镜像方向，再限幅；乘法溢出在 int 范围内（1000*1 安全） */
+    ch_l = clamp((int16_t)(ch_l * MOTOR_L_SIGN), -1000, 1000);
+    ch_r = clamp((int16_t)(ch_r * MOTOR_R_SIGN), -1000, 1000);
+
+    set_one(0, ch_l);
+    set_one(1, ch_r);
 }
 
 void motor_brake(void)

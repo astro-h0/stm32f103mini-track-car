@@ -18,8 +18,8 @@ typedef enum {
     ST_RUN_FWD,    /* 正向循迹：TARGET_FWD 圈，末圈提前降速 */
     ST_UTURN,      /* 要求3：原地掉头（开环定时） */
     ST_RUN_REV,    /* 反向循迹：TARGET_REV 圈，末圈提前降速 */
-    ST_STOP,       /* 斜坡收油 + 短路制动，停在起点附近（<=5cm） */
-    ST_DONE,       /* 完成：滑行、LED 常亮，不再动作 */
+    ST_STOP,       /* One-lap mode brakes immediately and holds until DONE. */
+    ST_DONE,       /* One-lap mode keeps braking with the elapsed time frozen. */
     ST_FAULT       /* 故障：滑行，LED 按故障码闪，1 低压/2 丢线/3 超时/4 掉头超时 */
 } app_state_t;
 

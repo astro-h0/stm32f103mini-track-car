@@ -1,7 +1,8 @@
 /**
  * @file    lap_counter.c
  * @brief   十字事件检测：全黑持续 CROSS_BLACK_MS 报一次；离开“全黑”持续
- *          CROSS_REARM_MS 才重新武装。上电时车压在十字上，因此初始不武装。
+ *          CROSS_REARM_MS 才重新武装。把 CROSS_REARM_MS 设为 0 时，首个非全黑
+ *          采样立即重新武装。上电时车压在十字上，因此初始不武装。
  *
  * 关键：复位判据是 **“不再是三路全黑”**，不是“三路全白”。
  * 车道线本身就是黑的，车压过胶带后会立刻回到 m=2（中线压线），
@@ -74,7 +75,8 @@ uint8_t cross_update(cross_t *c, uint8_t raw, uint32_t now)
             if (!c->clear_started) {
                 c->clear_started = 1;
                 c->clear_ms      = now;
-            } else if ((uint32_t)(now - c->clear_ms) >= CROSS_REARM_MS) {
+            }
+            if ((int32_t)(now - c->clear_ms) >= (int32_t)CROSS_REARM_MS) {
                 c->armed         = 1;
                 c->clear_started = 0;
             }

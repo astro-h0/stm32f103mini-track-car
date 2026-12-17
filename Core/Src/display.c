@@ -11,17 +11,16 @@
  *     该页里变化的最左..最右列。满屏 1024B 在 400kHz 下要约 23ms，会压住
  *     5ms 控制拍；只刷新变化的时间数字通常只有几十到一两百字节（约 1~3ms）；
  *   - 任何一次 board_i2c_write 失败就立即放弃这一帧（不重试、不延时），
- *     已发出的页不更新影子，下一帧会重新补上；I2C 掉线时最多损失一帧；
- *   - 时间区固定占 y=0..47，状态条固定占 y=48..63，二者互不清除对方的像素，
- *     因此 display_show_time() 可以每 100ms 调用而不会把状态条擦掉。
+ *     仅更新已成功发出的页；初始化失败则由下一次刷新重试；
+ *   - 时间区占 y=0..15，遥测占 y=16..55，状态条占 y=56..63。
  *
- * 字体：内置 5x7 ASCII 点阵（0x20..0x7E），时间区按整数倍放大（优先 4 倍），
- *       宽度超出 128 像素时自动降倍，所以 "999.999" 以及更大的秒数都不会溢出。
+ * 字体：内置 5x7 ASCII 点阵（0x20..0x7E），计时数字为 2 倍大小。
  */
 #include "display.h"
 #include "board.h"
 #include "config.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define OLED_W              128u
@@ -32,11 +31,13 @@
 #define OLED_CTRL_CMD       0x00u   /* 后续字节是命令 */
 #define OLED_CTRL_DATA      0x40u   /* 后续字节是显存数据 */
 
-#define OLED_TIME_BOTTOM    48u     /* 时间区 y=0..47 */
+#define OLED_TIME_BOTTOM    16u     /* 时间区 y=0..15 */
+#define OLED_READINGS_Y     24u     /* 下方 four 8px rows y=24..55 */
 #define OLED_STATUS_Y       56u     /* 状态条起始行（5x7 字模，底边留 1px） */
 #define OLED_STATUS_MAX     16u     /* 状态条最多 16 个字符 */
+#define OLED_TEXT_COLUMNS   (OLED_W / 6u)
 
-#define OLED_TIME_SCALE_MAX 4       /* 顶部大字最大放大倍数 */
+#define OLED_TIME_SCALE     2
 
 /* 内置 5x7 点阵：每个字符 5 列，bit0=最上一行（经典 glcdfont 布局）。
  * 覆盖 0x20(' ')..0x7E('~')，下标 = ASCII - 0x20。 */
@@ -145,6 +146,7 @@ static uint8_t s_fb[OLED_FB_SIZE];
 static uint8_t s_shadow[OLED_FB_SIZE];
 /* 0 = 上电后还没建立过一次完整显存，第一次刷屏必须整屏发。 */
 static uint8_t s_shadow_ready;
+static uint8_t s_panel_ready;
 
 /* ---------------------------------------------------------------- 显存绘制 */
 
@@ -215,20 +217,20 @@ static void fb_glyph(int x, int y, const uint8_t *glyph, int scale)
 /* ---------------------------------------------------------------- I2C 发送 */
 
 /* 发一帧命令（首字节 0x00 = 命令控制字）。失败直接返回，不重试。 */
-static void oled_cmd(const uint8_t *cmds, uint16_t len)
+static int oled_cmd(const uint8_t *cmds, uint16_t len)
 {
     uint8_t buf[1u + 32u];
 
     if (len > 32u) {
-        return;
+        return -1;
     }
     buf[0] = OLED_CTRL_CMD;
     memcpy(&buf[1], cmds, len);
-    (void)board_i2c_write((uint8_t)OLED_I2C_ADDR, buf, (uint16_t)(len + 1u));
+    return board_i2c_write((uint8_t)OLED_I2C_ADDR, buf, (uint16_t)(len + 1u));
 }
 
 /* 整屏刷新：只发脏页；每页只发“变化的列窗口”。任一步失败即丢弃本帧。 */
-static void oled_flush(void)
+static int oled_flush(void)
 {
     uint8_t buf[1u + OLED_W];
     uint8_t page;
@@ -264,7 +266,7 @@ static void oled_flush(void)
         addr_cmds[3] = (uint8_t)(0x10u | (x0 >> 4));     /* 列高 4 位 */
         if (board_i2c_write((uint8_t)OLED_I2C_ADDR, addr_cmds,
                             (uint16_t)sizeof(addr_cmds)) != 0) {
-            return;
+            return -1;
         }
 
         count = (uint16_t)(x1 - x0 + 1);
@@ -272,7 +274,7 @@ static void oled_flush(void)
         memcpy(&buf[1], &s_fb[base + (uint16_t)x0], count);
         if (board_i2c_write((uint8_t)OLED_I2C_ADDR, buf,
                             (uint16_t)(count + 1u)) != 0) {
-            return;
+            return -1;
         }
 
         /* 只有真正发出去的部分才更新影子。 */
@@ -281,6 +283,7 @@ static void oled_flush(void)
     }
 
     s_shadow_ready = 1u;
+    return 0;
 }
 
 /* ---------------------------------------------------------------- 时间格式 */
@@ -313,7 +316,7 @@ static int format_time(uint32_t elapsed_ms, char *out)
 
 /* ---------------------------------------------------------------- 公共接口 */
 
-void display_init(void)
+static void oled_start_panel(void)
 {
     static const uint8_t off_seq[] = {0xAEu};
     /* 时钟分频 / 复用比 / 显示偏移 / 起始行 / 电荷泵 */
@@ -324,9 +327,9 @@ void display_init(void)
         0x40u,          /* 起始行 0 */
         0x8Du, 0x14u    /* 电荷泵开（0.96 寸模块必须） */
     };
-    /* 内存寻址：水平寻址、列/行重映射（适配常见模块朝向） */
+    /* 页寻址与刷新使用的 B0..B7 及列地址命令配套。 */
     static const uint8_t memory_seq[] = {
-        0x20u, 0x00u,   /* 水平寻址模式 */
+        0x20u, 0x02u,   /* 页寻址模式 */
         0xA1u,          /* 列 127 -> SEG0 */
         0xC8u,          /* COM 反向扫描 */
         0xDAu, 0x12u    /* COM 引脚配置：交替 */
@@ -342,20 +345,32 @@ void display_init(void)
     };
     static const uint8_t on_seq[] = {0xAFu};
 
-    /* 1) 关显示 */
-    oled_cmd(off_seq, (uint16_t)sizeof(off_seq));
-    /* 2) 时钟 / 复用 / 寻址 */
-    oled_cmd(timing_seq, (uint16_t)sizeof(timing_seq));
-    oled_cmd(memory_seq, (uint16_t)sizeof(memory_seq));
-    oled_cmd(panel_seq, (uint16_t)sizeof(panel_seq));
-
-    /* 3) 清屏（RAM + 屏幕）：强制整屏重发，断电重初始化也能确保屏上干净。 */
-    memset(s_fb, 0, sizeof(s_fb));
+    /* 初始化失败后，下一帧重试，保留期间绘制的内容。 */
     s_shadow_ready = 0u;
-    oled_flush();
+    if (oled_cmd(off_seq, (uint16_t)sizeof(off_seq)) == 0 &&
+        oled_cmd(timing_seq, (uint16_t)sizeof(timing_seq)) == 0 &&
+        oled_cmd(memory_seq, (uint16_t)sizeof(memory_seq)) == 0 &&
+        oled_cmd(panel_seq, (uint16_t)sizeof(panel_seq)) == 0 &&
+        oled_flush() == 0 &&
+        oled_cmd(on_seq, (uint16_t)sizeof(on_seq)) == 0) {
+        s_panel_ready = 1u;
+    }
+}
 
-    /* 4) 开显示 */
-    oled_cmd(on_seq, (uint16_t)sizeof(on_seq));
+static void oled_refresh(void)
+{
+    if (s_panel_ready) {
+        (void)oled_flush();
+    } else {
+        oled_start_panel();
+    }
+}
+
+void display_init(void)
+{
+    memset(s_fb, 0, sizeof(s_fb));
+    s_panel_ready = 0u;
+    oled_start_panel();
 }
 
 void display_clear(void)
@@ -363,34 +378,58 @@ void display_clear(void)
     memset(s_fb, 0, sizeof(s_fb));
 }
 
-void display_show_time(uint32_t elapsed_ms)
+static void draw_time(uint32_t elapsed_ms)
 {
     char text[12];
-    int len;
-    int scale;
-    int width;
-    int x;
-    int y;
+    int len = format_time(elapsed_ms, text);
+    int stride = 5 * OLED_TIME_SCALE + 1;
+    int width = len * stride - 1;
+    int x = ((int)OLED_W - width) / 2;
+    int y = ((int)OLED_TIME_BOTTOM - 7 * OLED_TIME_SCALE) / 2;
     int i;
 
-    len = format_time(elapsed_ms, text);
     fb_clear_rows(0, (int)OLED_TIME_BOTTOM);
-
-    /* 优先 4 倍大字；字符变多（≥100s 或 ≥1000s）时自动降倍，保证不溢出。 */
-    scale = OLED_TIME_SCALE_MAX;
-    width = len * (5 * scale + 1) - 1;
-    while (scale > 1 && width > (int)OLED_W) {
-        scale--;
-        width = len * (5 * scale + 1) - 1;
-    }
-
-    x = ((int)OLED_W - width) / 2;
-    y = ((int)OLED_TIME_BOTTOM - 7 * scale) / 2;
     for (i = 0; i < len; i++) {
-        fb_glyph(x + i * (5 * scale + 1), y, font_glyph(text[i]), scale);
+        fb_glyph(x + i * stride, y, font_glyph(text[i]), OLED_TIME_SCALE);
     }
+}
 
-    oled_flush();
+void display_show_time(uint32_t elapsed_ms)
+{
+    draw_time(elapsed_ms);
+    oled_refresh();
+}
+
+static void draw_readings_row(int y, const char *text)
+{
+    int col;
+
+    for (col = 0; text[col] != '\0'; col++) {
+        fb_glyph(1 + col * 6, y, font_glyph(text[col]), 1);
+    }
+}
+
+void display_show_readings(uint32_t elapsed_ms, const telemetry_frame_t *f)
+{
+    char line[OLED_TEXT_COLUMNS + 1u];
+
+    draw_time(elapsed_ms);
+    fb_clear_rows((int)OLED_READINGS_Y, (int)OLED_STATUS_Y);
+
+    snprintf(line, sizeof(line), "st=%u m=%u e=%d", (unsigned)f->state,
+             (unsigned)f->mask, (int)f->err);
+    draw_readings_row(OLED_READINGS_Y, line);
+
+    snprintf(line, sizeof(line), "L=%d R=%d", (int)f->pwm_l, (int)f->pwm_r);
+    draw_readings_row(OLED_READINGS_Y + 8, line);
+
+    snprintf(line, sizeof(line), "f=%u r=%u c=%u", (unsigned)f->fwd_cnt,
+             (unsigned)f->rev_cnt, (unsigned)f->fault);
+    draw_readings_row(OLED_READINGS_Y + 16, line);
+
+    snprintf(line, sizeof(line), "v=%u mV", (unsigned)f->battery_mv);
+    draw_readings_row(OLED_READINGS_Y + 24, line);
+    oled_refresh();
 }
 
 void display_show_status(const char *status)
@@ -401,10 +440,10 @@ void display_show_status(const char *status)
     int y;
     int i;
 
-    fb_clear_rows((int)OLED_TIME_BOTTOM, (int)OLED_H);
+    fb_clear_rows((int)OLED_STATUS_Y, (int)OLED_H);
 
     if (status != NULL) {
-        while (status[len] != '\0' && len < (int)OLED_STATUS_MAX) {
+        while (len < (int)OLED_STATUS_MAX && status[len] != '\0') {
             char c = status[len];
             text[len] = (c >= 0x20 && c <= 0x7E) ? c : '?';
             len++;
@@ -420,5 +459,5 @@ void display_show_status(const char *status)
         }
     }
 
-    oled_flush();
+    oled_refresh();
 }

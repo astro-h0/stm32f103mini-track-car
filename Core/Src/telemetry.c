@@ -30,5 +30,5 @@ void telemetry_task(uint32_t now_ms, const telemetry_frame_t *f)
                (unsigned)f->state, (unsigned)f->mask, (int)f->err,
                (int)f->pwm_l, (int)f->pwm_r,
                (unsigned)f->fwd_cnt, (unsigned)f->rev_cnt,
-               (unsigned)battery_mv(), (unsigned)f->fault);
+               (unsigned)f->battery_mv, (unsigned)f->fault);
 }

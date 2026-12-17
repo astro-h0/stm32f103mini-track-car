@@ -29,6 +29,12 @@ int16_t stub_pwm(uint8_t ch)
     return (ch < 2u) ? s_pwm[ch] : 0;
 }
 
+int stub_braked(uint8_t ch)
+{
+    return ch < 2u && s_dir[ch][0] == 1u && s_dir[ch][1] == 1u &&
+           s_pwm[ch] == (int16_t)PWM_ARR;
+}
+
 uint32_t millis(void)
 {
     return s_ms;
@@ -57,6 +63,11 @@ void stub_set_key(int pressed)
 }
 
 int key_pressed(void)
+{
+    return s_key;
+}
+
+int key_start_pressed(void)
 {
     return s_key;
 }

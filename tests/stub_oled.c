@@ -37,6 +37,7 @@ static int            s_write_count;
 static int            s_fail_at = -1;
 static uint8_t        s_page;
 static uint8_t        s_col;
+static uint8_t        s_page_addressing;
 
 int board_i2c_write(uint8_t addr7, const uint8_t *buf, uint16_t len)
 {
@@ -75,7 +76,10 @@ int board_i2c_write(uint8_t addr7, const uint8_t *buf, uint16_t len)
         /* 命令帧：display.c 每页刷屏前发 00 B0|page x0低 x0高。 */
         uint16_t i;
         for (i = 1u; i < len; i++) {
-            if ((buf[i] & 0xF0u) == 0xB0u && (uint16_t)(i + 2u) < len) {
+            if (buf[i] == 0x20u && (uint16_t)(i + 1u) < len) {
+                s_page_addressing = (buf[++i] == 0x02u);
+            } else if (s_page_addressing && (buf[i] & 0xF0u) == 0xB0u &&
+                       (uint16_t)(i + 2u) < len) {
                 s_page = (uint8_t)(buf[i] & 0x07u);
                 s_col = (uint8_t)(((buf[i + 2u] & 0x0Fu) << 4) |
                                   (buf[i + 1u] & 0x0Fu));
@@ -95,15 +99,21 @@ int board_i2c_write(uint8_t addr7, const uint8_t *buf, uint16_t len)
     return 0;
 }
 
-void stub_oled_reset(void)
+void stub_oled_clear_frames(void)
 {
     memset(s_frames, 0, sizeof(s_frames));
-    memset(s_fb, 0, sizeof(s_fb));
     s_frame_count = 0;
     s_write_count = 0;
+    s_fail_at = -1;
+}
+
+void stub_oled_reset(void)
+{
+    stub_oled_clear_frames();
+    memset(s_fb, 0, sizeof(s_fb));
     s_page = 0u;
     s_col = 0u;
-    s_fail_at = -1;
+    s_page_addressing = 0u;
 }
 
 void stub_oled_fail_at(int write_index)

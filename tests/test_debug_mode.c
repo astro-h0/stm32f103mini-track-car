@@ -60,6 +60,25 @@ static int straight(void)
     return duty_of(SPEED_DEBUG);
 }
 
+/* 物理左右轮对应的电机通道：MOTOR_LR_SWAP=1 时通道接反，由 motor_set 交换输出 */
+#if MOTOR_LR_SWAP
+#define PWM_L_CH 1u
+#define PWM_R_CH 0u
+#else
+#define PWM_L_CH 0u
+#define PWM_R_CH 1u
+#endif
+
+static int pwm_l(void)
+{
+    return (int)stub_pwm(PWM_L_CH);
+}
+
+static int pwm_r(void)
+{
+    return (int)stub_pwm(PWM_R_CH);
+}
+
 int main(void)
 {
     printf("调试模式: 上电即跑, 基础速度 %u(千分比), 左黑左转/右黑右转, 2 圈掉头\n",
@@ -95,23 +114,23 @@ int main(void)
     CHECK(stub_pwm(0) == straight());
     CHECK(stub_pwm(1) == straight());
 
-    /* ---- 3b) 左黑就左转：中间探头是黑是白都一样 ---- */
+    /* ---- 3b) 左黑就左转：左轮慢、右轮快 ---- */
     feed(0x01u, CONTROL_PERIOD_MS);           /* 只剩左探头 */
-    CHECK(stub_pwm(0) == duty_of(SPEED_DEBUG_SLOW));
-    CHECK(stub_pwm(1) == duty_of(SPEED_DEBUG_FAST));
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_SLOW));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_FAST));
 
     feed(0x03u, CONTROL_PERIOD_MS);           /* 左 + 中压黑 */
-    CHECK(stub_pwm(0) == duty_of(SPEED_DEBUG_SLOW));
-    CHECK(stub_pwm(1) == duty_of(SPEED_DEBUG_FAST));
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_SLOW));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_FAST));
 
-    /* ---- 3c) 右黑就右转 ---- */
+    /* ---- 3c) 右黑就右转：左轮快、右轮慢 ---- */
     feed(0x04u, CONTROL_PERIOD_MS);           /* 只剩右探头 */
-    CHECK(stub_pwm(0) == duty_of(SPEED_DEBUG_FAST));
-    CHECK(stub_pwm(1) == duty_of(SPEED_DEBUG_SLOW));
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_FAST));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_SLOW));
 
     feed(0x06u, CONTROL_PERIOD_MS);           /* 中 + 右压黑 */
-    CHECK(stub_pwm(0) == duty_of(SPEED_DEBUG_FAST));
-    CHECK(stub_pwm(1) == duty_of(SPEED_DEBUG_SLOW));
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_FAST));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_SLOW));
 
     /* ---- 4) 十字：直行 + 计圈（全黑 >= CROSS_BLACK_MS 才计一次） ---- */
     feed(0x02u, 400u);                        /* 压回中线，足够重新武装 */

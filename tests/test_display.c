@@ -26,6 +26,7 @@ extern int stub_oled_frame_len(int index);
 extern int stub_oled_frame_addr(int index);
 extern const uint8_t *stub_oled_fb(void);
 extern void stub_oled_reset(void);
+extern void stub_oled_clear_frames(void);
 extern void stub_oled_fail_at(int write_index);
 
 static int s_checks;
@@ -158,7 +159,7 @@ static void blank_screen(void)
 {
     display_clear();
     display_init();     /* 强制整屏重发全 0 */
-    stub_oled_reset();  /* 之后的帧计数从 0 开始 */
+    stub_oled_clear_frames(); /* 清除抓包记录，保留 OLED 的页寻址模式。 */
 }
 
 static int frame_page(const uint8_t *frame, int len)
@@ -192,6 +193,7 @@ static void test_init(void)
     int data_frames = 0;
     int saw_off = 0;
     int saw_on = 0;
+    int saw_page_mode = 0;
     int nonzero = 0;
     const uint8_t *f;
 
@@ -223,6 +225,8 @@ static void test_init(void)
             saw_off = 1;
         } else if (len == 2 && f[0] == 0x00 && f[1] == 0xAF) {
             saw_on = 1;
+        } else if (len >= 3 && f[0] == 0x00 && f[1] == 0x20) {
+            saw_page_mode = (f[2] == 0x02);
         }
     }
 
@@ -230,6 +234,7 @@ static void test_init(void)
     CHECK(nonzero == 0);       /* 初值全 0 */
     CHECK(saw_off == 1);
     CHECK(saw_on == 1);
+    CHECK(saw_page_mode == 1);
 
     /* 最后一帧必须是开显示（清屏之后）。 */
     i = stub_oled_frame_count() - 1;
@@ -247,7 +252,7 @@ static void test_init(void)
     CHECK(stub_oled_frame_len(i) == 2 && f[0] == 0x00 && f[1] == 0xAF);
 }
 
-/* 时间区：6 位大字 "SS.mmm"；毫秒/秒位权正确；≥100s 自动降倍不溢出。 */
+/* 时间区：y=0..15，2 倍大字 "SS.mmm"；毫秒/秒位权正确；超长时长不溢出。 */
 static void test_time(void)
 {
     uint8_t a[FB_SIZE];
@@ -257,9 +262,9 @@ static void test_time(void)
 
     blank_screen();
 
-    /* 刷屏帧结构：只发有墨迹的页（1..4），每页先定位命令再发变化列窗口。 */
+    /* 刷屏帧结构：只发有墨迹的页（0..1），每页先定位命令再发变化列窗口。 */
     display_show_time(12345u);
-    CHECK(stub_oled_frame_count() == 8);     /* 4 页 × (定位 + 数据) */
+    CHECK(stub_oled_frame_count() == 4);     /* 2 页 × (定位 + 数据) */
     {
         int expect_page = -1;
         int data_frames = 0;
@@ -275,7 +280,7 @@ static void test_time(void)
             if (len == 4 && f[0] == 0x00) {
                 CHECK(expect_page < 0);
                 expect_page = frame_page(f, len);
-                CHECK(expect_page >= 1 && expect_page <= 4);
+                CHECK(expect_page >= 0 && expect_page <= 1);
                 seen[expect_page] = 1;
             } else {
                 CHECK(expect_page >= 0);
@@ -285,9 +290,9 @@ static void test_time(void)
                 data_frames++;
             }
         }
-        CHECK(data_frames == 4);
+        CHECK(data_frames == 2);
         CHECK(expect_page == -1);
-        CHECK(seen[1] && seen[2] && seen[3] && seen[4]);
+        CHECK(seen[0] && seen[1]);
     }
 
     /* 同样的内容再刷一次：脏页检测应该一个字节都不发。 */
@@ -297,17 +302,17 @@ static void test_time(void)
         CHECK(stub_oled_write_count() == before);
     }
 
-    /* 6 个字符按 4 倍放大：字宽 20、间距 1 -> 总宽 125，居中 x=1..125。
-     * 首字符 '1' 的墨迹从字模第 2 列开始，所以左边界是 1+4=5。 */
+    /* 6 个字符按 2 倍放大：字宽 10、间距 1 -> 总宽 65，居中 x=31..95。
+     * 首字符 '1' 的墨迹从字模第 2 列开始，所以左边界是 31+2=33；
+     * 字高 14，y=(16-14)/2=1..14。 */
     snapshot(a);
-    bb = fb_bbox(a, 0, 48);
-    CHECK(bb.x0 == 5);
-    CHECK(bb.x1 == 125);
-    CHECK(bb.y0 >= 8 && bb.y0 <= 12);
-    CHECK(bb.y1 - bb.y0 + 1 == 28);          /* '1' 是满高字模 */
-    CHECK(region_ink(a, 48, FB_H) == 0);     /* 不侵占状态条 */
+    bb = fb_bbox(a, 0, 16);
+    CHECK(bb.x0 == 33);
+    CHECK(bb.x1 == 95);
+    CHECK(bb.y0 == 1 && bb.y1 == 14);
+    CHECK(region_ink(a, 16, FB_H) == 0);     /* 不侵占遥测区和状态条 */
 
-    /* 位权：改毫秒个位只动第 6 槽（x=106..125）。 */
+    /* 位权：改毫秒个位只动第 6 槽（x=86..95）。 */
     display_show_time(0u);
     snapshot(a);
     {
@@ -321,74 +326,74 @@ static void test_time(void)
         CHECK(frames_bytes(f0, f1) >= 4);
     }
     fb_diff_range(a, b, &diff);
-    CHECK(diff.x0 >= 106 && diff.x1 <= 125);
+    CHECK(diff.x0 >= 86 && diff.x1 <= 95);
 
-    /* 毫秒十位：第 5 槽 x=85..104。 */
+    /* 毫秒十位：第 5 槽 x=75..84。 */
     display_show_time(0u);
     snapshot(a);
     display_show_time(10u);
     snapshot(b);
     fb_diff_range(a, b, &diff);
-    CHECK(diff.x0 >= 85 && diff.x1 <= 104);
+    CHECK(diff.x0 >= 75 && diff.x1 <= 84);
 
-    /* 毫秒百位：第 4 槽 x=64..83。 */
+    /* 毫秒百位：第 4 槽 x=64..73。 */
     display_show_time(0u);
     snapshot(a);
     display_show_time(100u);
     snapshot(b);
     fb_diff_range(a, b, &diff);
-    CHECK(diff.x0 >= 64 && diff.x1 <= 83);
+    CHECK(diff.x0 >= 64 && diff.x1 <= 73);
 
-    /* 秒个位：第 2 槽 x=22..41（"SS.mmm" 的字符序：S0 S1 . m m m）。 */
+    /* 秒个位：第 2 槽 x=42..51（"SS.mmm" 的字符序：S0 S1 . m m m）。 */
     display_show_time(0u);
     snapshot(a);
     display_show_time(1000u);
     snapshot(b);
     fb_diff_range(a, b, &diff);
-    CHECK(diff.x0 >= 22 && diff.x1 <= 41);
+    CHECK(diff.x0 >= 42 && diff.x1 <= 51);
 
-    /* 秒十位：第 1 槽 x=1..20。 */
+    /* 秒十位：第 1 槽 x=31..40。 */
     display_show_time(0u);
     snapshot(a);
     display_show_time(10000u);
     snapshot(b);
     fb_diff_range(a, b, &diff);
-    CHECK(diff.x0 >= 1 && diff.x1 <= 20);
+    CHECK(diff.x0 >= 31 && diff.x1 <= 40);
 
-    /* 零补位："00.000" 必须是 6 个字符宽，上面 x0=5/x1=125 已经验证。 */
+    /* 零补位："00.000" 必须是 6 个字符宽，上面 x0=33/x1=95 已经验证。 */
 
-    /* ≥100s：7 个字符（"123.456"）自动降到 3 倍，仍居中且不溢出。 */
+    /* ≥100s：7 个字符（"123.456"）仍为 2 倍字、居中且不溢出。 */
     display_show_time(123456u);
     snapshot(a);
-    bb = fb_bbox(a, 0, 48);
-    CHECK(bb.x0 >= 7 && bb.x0 <= 13);
-    CHECK(bb.x1 <= 122);
-    CHECK(bb.y0 == 13 && bb.y1 == 33);       /* 21px 高 */
-    CHECK(region_ink(a, 48, FB_H) == 0);
+    bb = fb_bbox(a, 0, 16);
+    CHECK(bb.x0 == 28);
+    CHECK(bb.x1 == 101);
+    CHECK(bb.y0 == 1 && bb.y1 == 14);
+    CHECK(region_ink(a, 16, FB_H) == 0);
 
     /* 999.999 也不越界。 */
     display_show_time(999999u);
     snapshot(a);
-    bb = fb_bbox(a, 0, 48);
-    CHECK(bb.x0 >= 7 && bb.x1 <= 120);
-    CHECK(region_ink(a, 48, FB_H) == 0);
+    bb = fb_bbox(a, 0, 16);
+    CHECK(bb.x0 == 26 && bb.x1 == 101);
+    CHECK(region_ink(a, 16, FB_H) == 0);
 
-    /* 极大值（秒 7 位）继续降倍，不能写穿 128 像素。 */
+    /* 极大值（秒 7 位，11 个字符）：宽度 120，x=4..123，不能写穿 128 像素。 */
     display_show_time(0xFFFFFFFFu);
     snapshot(a);
-    bb = fb_bbox(a, 0, 48);
+    bb = fb_bbox(a, 0, 16);
     CHECK(bb.x0 >= 0 && bb.x1 <= FB_W - 1);
-    CHECK(bb.y0 >= 12 && bb.y1 <= 36);
-    CHECK(region_ink(a, 48, FB_H) == 0);
+    CHECK(bb.y0 == 1 && bb.y1 == 14);
+    CHECK(region_ink(a, 16, FB_H) == 0);
 
     /* 从 6 字符切到 7 字符：宽字换窄字后，左侧旧墨迹必须清掉。 */
-    display_show_time(0u);          /* 6 字符，x=1..125 */
-    display_show_time(123456u);     /* 7 字符，x=8..118 */
+    display_show_time(0u);          /* 6 字符，x=31..95 */
+    display_show_time(123456u);     /* 7 字符，x=26..101 */
     snapshot(a);
-    CHECK(col_ink(a, 0, 8, 0, 48) == 0);
+    CHECK(col_ink(a, 0, 26, 0, 16) == 0);
 }
 
-/* 状态条：只写最底一行，16 字符截断，顶部时间区不被擦除。 */
+/* 状态条：y=56..63，只写最底一页，16 字符截断，时间区不被擦除。 */
 static void test_status(void)
 {
     uint8_t a[FB_SIZE];
@@ -400,10 +405,11 @@ static void test_status(void)
     CHECK(stub_oled_frame_count() == 2);     /* 底部只有第 7 页有字 */
     snapshot(a);
     CHECK(region_ink(a, 0, 48) == 0);        /* 不写时间区 */
-    bb = fb_bbox(a, 48, FB_H);
-    CHECK(bb.y0 >= 48 && bb.y0 <= 56);
+    CHECK(region_ink(a, 0, 56) == 0);        /* 不写遥测区 */
+    bb = fb_bbox(a, 56, FB_H);
+    CHECK(bb.y0 == 56);
     CHECK(bb.y1 == 62);                      /* 5x7 字模，底边留 1px */
-    CHECK(bb.x0 >= 50 && bb.x0 <= 60);       /* "RUN" 3 字符居中 */
+    CHECK(bb.x0 == 55 && bb.x1 == 71);       /* "RUN" 3 字符居中 */
     CHECK(bb.y1 - bb.y0 + 1 == 7);
 
     /* 写状态条不能清掉时间区。 */
@@ -412,7 +418,7 @@ static void test_status(void)
     snapshot(a);
     display_show_status("STOP");
     snapshot(b);
-    CHECK(memcmp(a, b, 6 * FB_W) == 0);      /* y=0..47 的 6 页不变 */
+    CHECK(memcmp(a, b, 7 * FB_W) == 0);      /* y=0..55 的 7 页不变 */
 
     /* 超过 16 字符截断。 */
     blank_screen();
@@ -422,7 +428,7 @@ static void test_status(void)
     display_show_status("ABCDEFGHIJKLMNOP");
     snapshot(b);
     CHECK(memcmp(a, b, FB_SIZE) == 0);
-    bb = fb_bbox(a, 48, FB_H);
+    bb = fb_bbox(a, 56, FB_H);
     CHECK(bb.x0 == 16 && bb.x1 == 110);      /* 16*6-1 = 95px 居中 */
 
     /* 空串 = 只清底部。 */
@@ -431,14 +437,14 @@ static void test_status(void)
     snapshot(a);
     display_show_status("");
     snapshot(b);
-    CHECK(region_ink(b, 48, FB_H) == 0);
-    CHECK(memcmp(a, b, 6 * FB_W) == 0);
+    CHECK(region_ink(b, 56, FB_H) == 0);
+    CHECK(memcmp(a, b, 7 * FB_W) == 0);
 
     /* 小写也走同一套 ASCII 字模。 */
     blank_screen();
     display_show_status("ready");
     snapshot(a);
-    CHECK(region_ink(a, 48, FB_H) > 0);
+    CHECK(region_ink(a, 56, FB_H) > 0);
 }
 
 /* I2C 写失败：立即丢帧，不重试、不续发剩余页，屏幕保持上一帧。 */
@@ -450,7 +456,7 @@ static void test_failure_drop(void)
     blank_screen();
     display_show_time(4321u);
     snapshot(a);
-    CHECK(stub_oled_write_count() == 8);
+    CHECK(stub_oled_write_count() == 4);     /* 2 页 × 2 帧 */
 
     /* 第 1 页的数据帧失败：后面的页一帧都不许再发。 */
     base = stub_oled_write_count();
@@ -474,12 +480,34 @@ static void test_failure_drop(void)
     CHECK(memcmp(a, stub_oled_fb(), FB_SIZE) != 0);
 }
 
+static void test_init_retry(void)
+{
+    const int fail_at[] = {0, 2, 5, 20};
+    unsigned i;
+
+    for (i = 0u; i < sizeof(fail_at) / sizeof(fail_at[0]); i++) {
+        int last;
+        stub_oled_reset();
+        stub_oled_fail_at(fail_at[i]);
+        display_init();
+        CHECK(stub_oled_write_count() == fail_at[i] + 1);
+
+        stub_oled_clear_frames();
+        display_show_time(12345u);
+        CHECK(stub_oled_frame_data(0)[1] == 0xAEu);
+        last = stub_oled_frame_count() - 1;
+        CHECK(stub_oled_frame_data(last)[1] == 0xAFu);
+        CHECK(region_ink(stub_oled_fb(), 0, 48) > 0);
+    }
+}
+
 int main(void)
 {
     test_init();
     test_time();
     test_status();
     test_failure_drop();
+    test_init_retry();
 
     if (s_fails != 0) {
         printf("test_display: %d/%d checks FAILED\n", s_fails, s_checks);

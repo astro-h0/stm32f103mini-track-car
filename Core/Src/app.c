@@ -1,17 +1,13 @@
 /**
  * @file    app.c
- * @brief   业务状态机：上电自检 -> 等 K1/5s 兜底起步（计时开始）-> 正向跑圈 -> 原地掉头
- *          -> 反向跑圈 -> 斜坡停车 -> 完成（停表）。
+ * @brief   业务状态机：循迹、圈数检测、电机制动和 OLED 计时。
  *
- * 控制要求对应的状态路径（固定流程，无模式切换）：
- *   要求1：ST_INIT（自检/可选低压判断，INIT_MS）-> ST_ARM（蜂鸣 + LED 1Hz 闪；
- *          按下板载 K1 后消抖 KEY_DEBOUNCE_MS 即起步，未按则 START_DELAY_MS 后自动起步）
- *   调试模式（DEBUG_FULL_SPEED=1，默认）：上电即纯循迹、一直跑不掉头；计时器不自动开，
- *          按下 K1 才开始走表（车不受影响），OLED 时间区随之更新。
- *   要求2：ST_RUN_FWD 计满 TARGET_FWD=2 圈 -> ST_UTURN（原地掉头：先抱死再差速旋转）
- *   要求3：ST_UTURN 完成 -> ST_RUN_REV 计满 TARGET_REV=2 圈 -> ST_STOP
- *          （减速->抱死->滑行）-> ST_DONE（LED 常亮 + 蜂鸣 5s）；末圈最后 65% 行程
- *          SPEED_APPROACH is an open-loop starting value. Tune it on the track to meet the 5 cm stop target.
+ * 默认 ONE_LAP_STOP_ENABLE=1：上电自检后在 ST_ARM 等启动键（PA0）按下，
+ * 按下后同拍起步并启动计时；离开起点十字并连续非全黑 CROSS_REARM_MS 才允许
+ * 完成，且起步后 ONE_LAP_MIN_MS 内忽略全黑，避免起点胶带边缘误触发。
+ * 再次三路全黑的当拍短路制动并停表，BRAKE_HOLD_MS 后提示完成，持续抱闸。
+ * ONE_LAP_STOP_ENABLE=0 时保留原有调试/正反向多圈流程。
+ * 5cm 停车精度需要在实车上结合速度、传感器位置和地面摩擦标定。
  *
  * 状态切换全部通过 go()，进状态时记录 s_enter（用于超时/动画）；出错走 fault()。
  * 时间基准：board_tick_1ms() 每 1ms 加一；本文件按 5ms（CONTROL_PERIOD_MS）调度一次。
@@ -39,6 +35,11 @@
 #if defined(__GNUC__) && !defined(__ARMCC_VERSION) && !defined(__CC_ARM)
 __attribute__((weak)) void display_init(void) {}
 __attribute__((weak)) void display_show_time(uint32_t elapsed_ms) { (void)elapsed_ms; }
+__attribute__((weak)) void display_show_readings(uint32_t elapsed_ms, const telemetry_frame_t *frame)
+{
+    (void)elapsed_ms;
+    (void)frame;
+}
 __attribute__((weak)) void display_show_status(const char *str) { (void)str; }
 __attribute__((weak)) void run_timer_reset(void) {}
 __attribute__((weak)) void run_timer_start(uint32_t now_ms) { (void)now_ms; }
@@ -58,6 +59,10 @@ static uint8_t     s_fwd_cnt;     /* 正向已完成圈数 */
 static uint8_t     s_rev_cnt;     /* 反向已完成圈数 */
 
 static cross_t     s_cross;       /* 十字检测器（去抖 + 计时） */
+static uint8_t     s_finish_armed; /* 单圈模式：已连续离开全黑 CROSS_REARM_MS */
+static uint8_t     s_clear_started; /* 单圈模式：正在统计连续非全黑时长 */
+static uint32_t    s_clear_t0;    /* 连续非全黑起始时刻（ms） */
+static uint32_t    s_run_t0;      /* 单圈模式本次起步时刻（ms） */
 static uint16_t    s_lost_ms;     /* 连续丢线时长（ms） */
 
 static int16_t     s_base;        /* 基准速度（左右轮同值），经斜坡后写电机 */
@@ -72,9 +77,9 @@ static int16_t     s_stop_v;      /* 停车斜坡起始速度 */
 
 static uint8_t     s_fault;       /* 故障码，0 正常；见 fault() 调用处 */
 
-static uint32_t    s_disp_next;   /* 下一次刷新 OLED 的时刻（ms） */
+static uint32_t    s_disp_next;   /* 下一次刷新 OLED 时间的时刻（ms） */
+static uint32_t    s_read_next;   /* 下一次刷新 OLED 遥测行的时刻（ms） */
 static uint16_t    s_key_hold;    /* K1 连续按下的控制拍数（软件消抖） */
-static uint8_t     s_done_shown;  /* ST_DONE 的停表/状态条只做一次 */
 
 /* K1 消抖：把 KEY_DEBOUNCE_MS 换成控制拍数（向上取整，最小 1 拍）。 */
 #define ARM_KEY_TICKS \
@@ -87,6 +92,7 @@ static const uint8_t s_debug_mode = (uint8_t)DEBUG_FULL_SPEED;
 
 /* 调试模式是否自动掉头：0=只循迹（master 用），1=计满圈数掉头（turn-test 合并后用）。 */
 static const uint8_t s_dbg_uturn = (uint8_t)DEBUG_UTURN_ENABLE;
+static const uint8_t s_one_lap_stop = (uint8_t)ONE_LAP_STOP_ENABLE;
 
 /* ---------------- 内部函数 ---------------- */
 
@@ -155,9 +161,13 @@ static void enter_run_fwd(uint32_t now)
  */
 static void start_run(uint32_t now)
 {
+    s_run_t0        = now;
+    s_finish_armed  = 0u;
+    s_clear_started = 0u;
+    s_clear_t0      = now;
+    enter_run_fwd(now);
     run_timer_start(now);
     display_show_status("RUN");
-    enter_run_fwd(now);
 }
  
 /**
@@ -199,11 +209,22 @@ static void start_uturn(uint32_t now)
     go(ST_UTURN, now);
 }
 
-/** 进入停车状态：记录当前速度，由 stop_step() 做斜坡减速->抱死->滑行。 */
+/** Start braking on the crossing tick, before any further steering output. */
 static void start_stop(uint32_t now)
 {
     s_stop_v  = s_base;
     s_stop_t0 = now;
+    if (s_one_lap_stop) {
+        motor_brake();
+        run_timer_stop(now);
+        dbg_printf("lap_stop m=%u ms=%u\n", (unsigned)IR_CROSS_MASK,
+                   (unsigned)run_timer_elapsed_ms(now));
+        display_show_time(run_timer_elapsed_ms(now));
+        display_show_status("STOP");
+        s_base = 0;
+        s_pwm_l = 0;
+        s_pwm_r = 0;
+    }
     go(ST_STOP, now);
 }
 
@@ -285,8 +306,8 @@ static void steer_debug(uint8_t mask, int16_t *pl, int16_t *pr)
 {
     int16_t l = (int16_t)SPEED_DEBUG;
     int16_t r = (int16_t)SPEED_DEBUG;
-    uint8_t blk_l = (uint8_t)(mask & 0x01u);   /* bit0 = 左探头压黑 */
-    uint8_t blk_r = (uint8_t)(mask & 0x04u);   /* bit2 = 右探头压黑 */
+    uint8_t blk_l = (uint8_t)(mask & (1u << IR_L));   /* 左探头压黑 */
+    uint8_t blk_r = (uint8_t)(mask & (1u << IR_R));   /* 右探头压黑 */
 
     if (mask == (uint8_t)IR_CROSS_MASK) {
         /* 十字：保持直行 */
@@ -466,27 +487,30 @@ static void uturn(uint32_t now)
     }
 }
 
-/**
- * 停车斜坡（要求2/3 的停止段）。
- * 0..BRAKE_RAMP_MS          ：速度从 s_stop_v 线性降到 0；
- * BRAKE_RAMP_MS..+BRAKE_HOLD_MS：L298N 短路抱死，防止溜车；
- * 之后                      ：滑行、点亮 LED1、进入 ST_DONE。
- * 最后几厘米的停车精度靠：末圈降速 + 斜坡时长（BRAKE_RAMP_MS）调出来的滑行距离。
- */
+/** One-lap mode skips the ramp and retains braking after the hold interval. */
 static void stop_step(uint32_t now)
 {
     uint32_t el = now - s_stop_t0;
+    uint32_t ramp_ms = s_one_lap_stop ? 0u : BRAKE_RAMP_MS;
 
-    if (el < BRAKE_RAMP_MS) {
-        int32_t v = (int32_t)s_stop_v * (int32_t)(BRAKE_RAMP_MS - el)
-                    / (int32_t)BRAKE_RAMP_MS;
+    if (el < ramp_ms) {
+        int32_t v = (int32_t)s_stop_v * (int32_t)(ramp_ms - el)
+                    / (int32_t)ramp_ms;
         motor_set((int16_t)v, (int16_t)v);
-    } else if (el < (uint32_t)(BRAKE_RAMP_MS + BRAKE_HOLD_MS)) {
+    } else if (el < ramp_ms + BRAKE_HOLD_MS) {
         motor_brake();
     } else {
-        motor_coast();
+        if (!s_one_lap_stop) {
+            motor_coast();
+            run_timer_stop(now);
+            display_show_time(run_timer_elapsed_ms(now));
+            display_show_status("STOP");
+        }
+        s_base = 0;
+        s_pwm_l = 0;
+        s_pwm_r = 0;
         led_set(1);
-        beep_set(1);              /* 停稳：开始完成提示，ST_DONE 里计时 5s 后关 */
+        beep_set(1);
         go(ST_DONE, now);
     }
 }
@@ -505,7 +529,7 @@ static void fault_led(uint32_t now)
 }
 #endif
 
-/** 组装一帧遥测并交给 telemetry 模块（模块内部按周期节流）。 */
+/** 同一帧数据供串口遥测和 OLED 使用。 */
 static void telemetry_report(uint32_t now, uint8_t mask, int8_t err)
 {
     telemetry_frame_t f;
@@ -517,9 +541,19 @@ static void telemetry_report(uint32_t now, uint8_t mask, int8_t err)
     f.pwm_r   = (int32_t)s_pwm_r;
     f.fwd_cnt = (uint32_t)s_fwd_cnt;
     f.rev_cnt = (uint32_t)s_rev_cnt;
+    f.battery_mv = battery_mv();
     f.fault   = (uint32_t)app_fault_code();
 
     telemetry_task(now, &f);
+
+    if ((int32_t)(now - s_disp_next) >= 0) {
+        s_disp_next = now + TELEMETRY_PERIOD_MS;
+        display_show_time(run_timer_elapsed_ms(now));
+    }
+    if ((int32_t)(now - s_read_next) >= 0) {
+        s_read_next = now + OLED_READINGS_PERIOD_MS;
+        display_show_readings(run_timer_elapsed_ms(now), &f);
+    }
 }
 
 /**
@@ -530,9 +564,9 @@ static void telemetry_report(uint32_t now, uint8_t mask, int8_t err)
 static void step(uint32_t now)
 {
     uint8_t mask = ir_mask();
-    uint8_t raw  = ir_cross();
+    uint8_t raw  = (mask == (uint8_t)IR_CROSS_MASK) ? 1u : 0u;
     int8_t  err  = ir_error();
-    uint8_t ev   = cross_update(&s_cross, raw, now);
+    uint8_t ev   = s_one_lap_stop ? 0u : cross_update(&s_cross, raw, now);
 
     /* 丢线计时：本周期没看到线就累加（封顶 LOST_FWD_MS），看到线立即清零 */
     if (mask == 0u) {
@@ -559,26 +593,26 @@ static void step(uint32_t now)
             uint16_t mv = battery_mv();
             if (mv >= 3000u && mv < BAT_LOW_MV) {
                 fault(1, now);
-            } else if (s_debug_mode) {
-                /* 调试模式 = 纯循迹（默认 DEBUG_UTURN_ENABLE=0 不掉头、不停车）。
-                 * 车照旧上电即循迹，但计时器不自动开：等按下 K1 再起表，
-                 * 屏上先显示 00.000，状态条 GO；K1 见 ST_RUN_FWD 分支。 */
+            } else if (s_debug_mode && !s_one_lap_stop) {
+                /* Legacy debug mode: line-follow immediately, timer waits for K1. */
                 enter_run_fwd(now);
                 display_show_status("GO");
             } else {
-                s_key_hold = 0;       /* 进倒计时前清掉残留按键计数 */
+                s_key_hold = 0;       /* 进等待前清掉残留按键计数 */
                 go(ST_ARM, now);
             }
         }
         break;
 
     case ST_ARM:
-        /* 正式流程专用：蜂鸣器响提示“即将启动”，LED 500ms 翻转。
-         * 起跑有两种触发：
-         *   1) 按下板载 K1（PA0）并稳定 KEY_DEBOUNCE_MS —— 计时器同一拍启动；
-         *   2) K1 一直没按，满 START_DELAY_MS 自动起步（保留原行为，
-         *      台面调试不接按键也能跑，既有 PC 测试的时序也不变）。 */
-        beep_set(1);
+        /* 等待启动键：K1（PA0）稳定按下 KEY_DEBOUNCE_MS 即起步并同拍起表。
+         * 单圈模式下必须等按键，不再超时自动起步；非单圈流程保留
+         * START_DELAY_MS 自动起步作为台面调试兜底。 */
+        if (s_one_lap_stop) {
+            beep_set(0);              /* 等待按键期间不持续鸣叫 */
+        } else {
+            beep_set(1);
+        }
         led_set((((now - s_enter) / 500u) & 1u) ? 1 : 0);
         if (key_start_pressed()) {
             if (s_key_hold < ARM_KEY_TICKS) {
@@ -591,18 +625,36 @@ static void step(uint32_t now)
         } else {
             s_key_hold = 0;
         }
-        if (now - s_enter >= START_DELAY_MS) {
+        if (!s_one_lap_stop && (now - s_enter >= START_DELAY_MS)) {
             start_run(now);
         }
         break;
 
     case ST_RUN_FWD:
+        if (s_one_lap_stop) {
+            if (raw) {
+                s_clear_started = 0u;
+                if (s_finish_armed &&
+                    (uint32_t)(now - s_run_t0) >= ONE_LAP_MIN_MS) {
+                    s_fwd_cnt++;
+                    start_stop(now);
+                    break;
+                }
+            } else if (!s_finish_armed) {
+                /* 离开全黑（或本来就不在全黑）后必须连续 CROSS_REARM_MS
+                 * 非全黑才武装，避免起点胶带边缘抖动导致一起步就停车。 */
+                if (!s_clear_started) {
+                    s_clear_started = 1u;
+                    s_clear_t0 = now;
+                } else if ((uint32_t)(now - s_clear_t0) >= CROSS_REARM_MS) {
+                    s_finish_armed = 1u;
+                }
+            }
+        }
         if (s_debug_mode) {
             led_set(1);               /* LED 常亮 = 正在跑 */
-            /* 纯循迹 + K1 计秒：车一直循迹，按下板载 K1（PA0）稳定
-             * KEY_DEBOUNCE_MS 后计时器起表；run_timer_start 单次语义，
-             * 之后重复按不会重开。计时只影响 OLED，不影响电机。 */
-            if (key_start_pressed()) {
+            /* Legacy debug mode permits K1 to start the single-run timer. */
+            if (!s_one_lap_stop && key_start_pressed()) {
                 if (s_key_hold < ARM_KEY_TICKS) {
                     s_key_hold++;
                 }
@@ -613,13 +665,6 @@ static void step(uint32_t now)
             } else {
                 s_key_hold = 0;
             }
-            /* 记圈：cross_update 在**读到三路全黑的那一拍**就报事件
-             * （CROSS_BLACK_MS=0，不做“黑够久”的时间过滤）。
-             * 复位要的是“不再是三路全黑”（压回车道线 m=2 就算），
-             * 不是全白——黑线赛道上永远不会全白，写成全白只能计到 1 圈。
-             * 十字本身直行通过。
-             * 掉头由 DEBUG_UTURN_ENABLE 决定：master 上是 0（纯循迹，只计数
-             * 给串口看），1 才在计满 DEBUG_UTURN_LAPS 圈时就地掉头。 */
             if (ev) {
                 s_fwd_cnt++;
                 if (s_dbg_uturn &&
@@ -652,13 +697,10 @@ static void step(uint32_t now)
         break;
 
     case ST_DONE:
-        /* 停稳落定：冻结计时器并更新状态条（只做一次，之后冻结显示）。 */
-        if (!s_done_shown) {
-            s_done_shown = 1u;
-            run_timer_stop(now);
-            display_show_status("STOP");
+        /* One-lap mode leaves the short-circuit brake output latched. */
+        if (!s_one_lap_stop) {
+            motor_coast();
         }
-        motor_coast();            /* 到点后保持滑行，LED 常亮表示完成 */
         led_set(1);
         /* 停稳后蜂鸣器再响 BEEP_DONE_MS（5s），之后静音 */
         beep_set((now - s_enter) < BEEP_DONE_MS ? 1 : 0);
@@ -698,16 +740,20 @@ void app_init(void)
     s_pwm_r    = 0;
     s_fwd_cnt  = 0;
     s_rev_cnt  = 0;
+    s_finish_armed = 0u;
+    s_clear_started = 0u;
+    s_clear_t0 = 0u;
+    s_run_t0 = 0u;
     s_lap_ref  = LAP_GUESS_MS;
     s_turn_phase = 0;
     s_key_hold = 0;
-    s_done_shown = 0;
 
     {
         uint32_t now = millis();
         s_next   = now;
         s_lap_t0 = now;
         s_disp_next = now;
+        s_read_next = now + OLED_READINGS_PERIOD_MS;
         telemetry_init(now);
         display_init();           /* I2C 已在 board_init() 里就绪 */
         run_timer_reset();
@@ -736,12 +782,6 @@ void app_tick(void)
 
     step(now);
 
-    /* OLED 时间每 TELEMETRY_PERIOD_MS(100ms) 刷一次：控制拍 5ms，没必要每拍重画。
-     * 停表后 run_timer_elapsed_ms 返回冻结值，继续刷也不会变。 */
-    if ((int32_t)(now - s_disp_next) >= 0) {
-        s_disp_next += TELEMETRY_PERIOD_MS;
-        display_show_time(run_timer_elapsed_ms(now));
-    }
 }
 
 /** 供调试/显示当前状态。 */

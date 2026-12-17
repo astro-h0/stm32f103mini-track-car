@@ -6,8 +6,7 @@
  *       7 位地址 0x3C，接在 I2C1：PB6=SCL、PB7=SDA（见 board.c）。
  *
  * 布局约定（题目二评分表：布局与授课不同 + 显示含毫秒 才拿 21~30 分）：
- *   - 顶部大字区：累计时间，格式 SS.mmm（秒 + 毫秒），上电后从 0 开始走；
- *   - 底部状态条：一行小字，显示 READY / RUN / STOP / 圈数 等。
+ *   - 顶部显示累计时间 SS.mmm（秒 + 毫秒），中部显示遥测数据，底部显示运行状态。
  *
  * 约定：display.c 只在固件里实现，PC 端测试用假 I2C 抓帧（见 tests/）。
  */
@@ -15,6 +14,7 @@
 #define DISPLAY_H
 
 #include <stdint.h>
+#include "telemetry.h"
 
 /** 初始化 OLED：复位、关显示、清屏、开显示。重复调用安全。 */
 void display_init(void);
@@ -23,11 +23,12 @@ void display_init(void);
 void display_clear(void);
 
 /**
- * 顶部大字显示累计时间。
- * @param elapsed_ms 从启动键按下起算的毫秒数（0..999999）
- * 格式固定为 "SS.mmm"（秒 + 3 位毫秒），例：12.345。
+ * 顶部显示累计时间，格式为秒和三位毫秒，例如 12.345。
  */
 void display_show_time(uint32_t elapsed_ms);
+
+/** 更新顶部计时及中部遥测数据，保留底部状态。 */
+void display_show_readings(uint32_t elapsed_ms, const telemetry_frame_t *frame);
 
 /**
  * 底部状态条写一行文字（最多 16 个字符，ASCII）。

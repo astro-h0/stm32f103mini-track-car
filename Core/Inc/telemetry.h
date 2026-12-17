@@ -21,6 +21,7 @@ typedef struct {
     int32_t  pwm_r;     /**< 右轮 PWM，负=反转 */
     uint32_t fwd_cnt;   /**< 已完成的正向圈数 */
     uint32_t rev_cnt;   /**< 已完成的反向圈数 */
+    uint16_t battery_mv; /**< 电池电压，单位 mV */
     uint32_t fault;     /**< 故障码，0=正常（app_fault_code()） */
 } telemetry_frame_t;
 
