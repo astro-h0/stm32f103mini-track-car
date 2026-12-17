@@ -76,7 +76,7 @@ static uint32_t begin_run(uint8_t mask)
     CHECK(stub_pwm(1) == 0);
 
     /* One-lap mode waits for the start key; no timeout auto-start. */
-    feed(mask, START_DELAY_MS);
+    feed(mask, 5000u);
     CHECK(app_state() == ST_ARM);
     CHECK(run_timer_is_running() == 0u);
 
@@ -134,7 +134,7 @@ static void test_departure_and_latched_stop(void)
     uint8_t framebuffer[FB_SIZE];
 
     printf("one lap: key start, departure, crossing tick, latched brake, frozen OLED\n");
-    feed(0x07u, SOFT_START_MS + 100u);
+    feed(0x07u, 400u);
     CHECK(app_state() == ST_RUN_FWD);
     CHECK(app_fwd_laps() == 0u);
     CHECK(stub_pwm(0) > 0);
@@ -239,14 +239,14 @@ static void test_rearm_and_min_time(void)
 
 static void test_clock_wrap(void)
 {
-    uint32_t target_ms = UINT32_MAX - INIT_MS - START_DELAY_MS - ARM_TICKS_MS - 1000u;
+    uint32_t target_ms = UINT32_MAX - INIT_MS - 5000u - ARM_TICKS_MS - 1000u;
     uint32_t start_ms;
     uint32_t frozen;
 
     printf("one lap: control schedule, rearm and timer across millis wrap\n");
     stub_advance(target_ms - millis());
     start_ms = begin_run(0x07u);
-    feed(0x07u, SOFT_START_MS);
+    feed(0x07u, 300u);
     feed(0x02u, 1500u);
     CHECK(millis() < start_ms);
     CHECK(app_state() == ST_RUN_FWD);

@@ -1,18 +1,16 @@
 /**
  * @file    test_debug_mode.c
- * @brief   调试模式（DEBUG_FULL_SPEED=1）回归：上电即跑、左右双探头转向、
- *          十字计圈、2 圈掉头、丢线不停车。
+ * @brief   单圈模式回归：K1 起步、双探头转向、丢线直行、返回起点十字停车。
  *
  * 覆盖：
  *   1) 上电 INIT 自检：蜂鸣器常响（上电提示音）、电机不转（PWM=0）；
- *   2) INIT_MS 到点后不按任何键自动进入 ST_RUN_FWD，蜂鸣器停，两轮 = SPEED_DEBUG；
- *   3) 转向只看左右探头：左黑（0x01/0x03）左转、右黑（0x04/0x06）右转，
- *      中间探头状态不影响；全白/居中/左右同时黑（0x05）/十字（0x07）一律直行；
- *   4) 十字（111）停留 >= CROSS_BLACK_MS：计一圈；压着同一条十字不重复计；
- *      离开全黑（压回中线 m=2 即可，不必全白）持续 CROSS_REARM_MS 后才能计下一次；
- *   5) 计满 DEBUG_UTURN_LAPS 圈：进 ST_UTURN 刹停原地掉头，掉头完成进 ST_RUN_REV，
- *      之后继续循迹且不再计圈；
- *   6) 全白 3 秒：继续直行，不报故障 2。
+ *   2) INIT_MS 到点后进入 ST_ARM 等 K1，按下消抖后进入 ST_RUN_FWD，
+ *      蜂鸣器停，两轮 = SPEED_DEBUG；
+ *   3) 转向只看左右探头：左黑（0x01/0x03）左转、右黑（0x04/0x06）右转；
+ *      全白/居中/左右同时黑（0x05）/十字（0x07）一律直行；
+ *   4) 离开起点连续非全黑 CROSS_REARM_MS 后武装；再次三路全黑立即刹停，
+ *      进入 ST_STOP，BRAKE_HOLD_MS 后进入 ST_DONE 且圈数保持 1；
+ *   5) 丢线 3 秒：继续直行，不报故障。
  */
 #include <stdio.h>
 
@@ -26,6 +24,7 @@ void stub_set_key(int pressed);
 int16_t stub_pwm(uint8_t ch);
 int     stub_beep(void);
 int     stub_reversed(uint8_t ch);
+int     stub_braked(uint8_t ch);
 
 static int g_fail;
 
@@ -85,20 +84,26 @@ static int pwm_r(void)
 
 int main(void)
 {
-    printf("调试模式: 上电即跑, 基础速度 %u(千分比), 左黑左转/右黑右转, 2 圈掉头\n",
+    printf("单圈模式: K1 起步, 基础速度 %u(千分比), 左黑左转/右黑右转, 十字刹停\n",
            (unsigned)SPEED_DEBUG);
 
     /* ---- 1) 上电自检：蜂鸣器响、电机不转 ---- */
     stub_set_key(0);
     app_init();
-    feed(0x00u, INIT_MS / 2u);
+    feed(0x02u, INIT_MS / 2u);
     CHECK(app_state() == ST_INIT);
     CHECK(stub_beep() == 1);                 /* 上电提示音 */
     CHECK(stub_pwm(0) == 0);
     CHECK(stub_pwm(1) == 0);
 
-    /* ---- 2) 自检到点：不用按键，直接起跑 ---- */
-    feed(0x00u, INIT_MS / 2u + 50u);
+    /* ---- 2) 自检到点：进入 ST_ARM 等 K1 ---- */
+    feed(0x02u, INIT_MS / 2u + 50u);
+    CHECK(app_state() == ST_ARM);
+    CHECK(stub_beep() == 0);
+    stub_set_key(1);
+    feed(0x02u, ((KEY_DEBOUNCE_MS + CONTROL_PERIOD_MS - 1u) / CONTROL_PERIOD_MS)
+                * CONTROL_PERIOD_MS + CONTROL_PERIOD_MS);
+    stub_set_key(0);
     CHECK(app_state() == ST_RUN_FWD);
     CHECK(stub_beep() == 0);                 /* 起跑关提示音 */
     CHECK(stub_pwm(0) == straight());
@@ -142,77 +147,33 @@ int main(void)
     CHECK(stub_reversed(PWM_R_CH));
 #endif
 
-    /* ---- 3d) 丢线（全白）：按居中直行找线，不原地打转 ---- */
-    feed(0x00u, CONTROL_PERIOD_MS);
+    /* ---- 3d) 丢线（全白）：直行找线，持续 3 秒也不停车、不报故障 ---- */
+    feed(0x00u, 3000u);
+    CHECK(app_state() == ST_RUN_FWD);
+    CHECK(app_fault_code() == 0);
     CHECK(pwm_l() == duty_of(SPEED_DEBUG));
     CHECK(pwm_r() == duty_of(SPEED_DEBUG));
 
-    /* ---- 4) 十字：直行 + 计圈（全黑 >= CROSS_BLACK_MS 才计一次） ---- */
-    feed(0x02u, 400u);                        /* 压回中线，足够重新武装 */
+    /* ---- 4) 返回起点十字：立即刹停 + 计圈，保持制动后 ST_DONE ---- */
+    feed(0x02u, CROSS_REARM_MS + CONTROL_PERIOD_MS);  /* 离开起点并武装 */
     CHECK(app_fwd_laps() == 0);
-    feed(0x07u, 40u);                         /* 压上十字，停留 40ms */
+    feed(0x07u, CONTROL_PERIOD_MS);           /* 压上起点十字当拍 */
     CHECK(app_fwd_laps() == 1);
-    CHECK(app_state() == ST_RUN_FWD);
-    CHECK(stub_pwm(0) == straight());
-    CHECK(stub_pwm(1) == straight());
+    CHECK(app_state() == ST_STOP);
+    CHECK(stub_braked(0) && stub_braked(1));
 
-    feed(0x07u, 300u);                        /* 一直压着同一条十字：不重复计数 */
-    CHECK(app_fwd_laps() == 1);
+    feed(0x07u, BRAKE_HOLD_MS + CONTROL_PERIOD_MS);
+    CHECK(app_state() == ST_DONE);
+    CHECK(app_fwd_laps() == 1);               /* 之后不再重复计圈 */
+    CHECK(stub_braked(0) && stub_braked(1));
 
-#if DEBUG_UTURN_ENABLE
-    /* ---- 5) 第 2 圈：计满就刹停原地掉头 ---- */
-    feed(0x02u, 400u);                        /* 离开十字，重新武装 */
-    feed(0x07u, 40u);
-    CHECK(app_fwd_laps() == (unsigned)DEBUG_UTURN_LAPS);
-    CHECK(app_state() == ST_UTURN);           /* 立刻进入掉头，不再继续跑 */
-
-    /* 掉头：TURN_SETTLE_MS 刹停 + DEBUG_TURN_MS 原地转，留足余量 */
-    feed(0x02u, TURN_SETTLE_MS + DEBUG_TURN_MS + 200u);
-    CHECK(app_state() == ST_RUN_REV);         /* 掉头完成，进入反向循迹 */
-    CHECK(stub_pwm(0) == straight());
-    CHECK(stub_pwm(1) == straight());
-
-    /* 反向段继续循迹，但不再计圈、不再掉头 */
-    feed(0x02u, 400u);
-    feed(0x07u, 40u);
-    CHECK(app_fwd_laps() == (unsigned)DEBUG_UTURN_LAPS);
-    CHECK(app_state() == ST_RUN_REV);
-
-    /* ---- 6) 丢线 3 秒：不停车、不报故障 ---- */
-    feed(0x00u, 3000u);
-    CHECK(app_state() == ST_RUN_REV);
-    CHECK(app_fault_code() == 0);
-    CHECK(stub_pwm(0) == straight());
-    CHECK(stub_pwm(1) == straight());
-#else
-    /* ---- 5) 只循迹：计到第 2 圈也不掉头，继续跑 ---- */
-    feed(0x02u, 400u);
-    feed(0x07u, 40u);
-    CHECK(app_fwd_laps() == 2);
-    CHECK(app_state() == ST_RUN_FWD);         /* 关键：不进入掉头 */
-    CHECK(stub_pwm(0) == straight());
-    CHECK(stub_pwm(1) == straight());
-
-    /* 第 3 圈、再多跑几圈也照样循迹，绝不掉头 */
-    feed(0x02u, 400u);
-    feed(0x07u, 40u);
-    CHECK(app_fwd_laps() == 3);
-    CHECK(app_state() == ST_RUN_FWD);
-    CHECK(stub_pwm(0) == straight());
-
-    /* ---- 6) 丢线 3 秒：不停车、不报故障 ---- */
-    feed(0x00u, 3000u);
-    CHECK(app_state() == ST_RUN_FWD);
-    CHECK(app_fault_code() == 0);
-    CHECK(stub_pwm(0) == straight());
-    CHECK(stub_pwm(1) == straight());
-#endif
-
-    /* ---- 7) 按键不再有任何作用：按住 1s 也照跑 ---- */
+    /* ---- 5) 单圈停车后按键无效、显示冻结，丢线也不再重新跑 ---- */
     stub_set_key(1);
-    feed(0x02u, 1000u);
+    feed(0x00u, 1000u);
     stub_set_key(0);
-    CHECK(stub_pwm(0) == straight());
+    CHECK(app_state() == ST_DONE);
+    CHECK(app_fwd_laps() == 1);
+    CHECK(app_fault_code() == 0);
 
     if (g_fail) {
         printf("DEBUG MODE TEST FAILED: %d\n", g_fail);

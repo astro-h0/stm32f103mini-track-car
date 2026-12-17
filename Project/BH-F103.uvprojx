@@ -563,21 +563,6 @@
           </Files>
         </Group>
         <Group>
-          <GroupName>CONTROL</GroupName>
-          <Files>
-            <File>
-              <FileName>line_follow.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Core\Src\line_follow.c</FilePath>
-            </File>
-            <File>
-              <FileName>lap_counter.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Core\Src\lap_counter.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
           <GroupName>APP</GroupName>
           <Files>
             <File>
@@ -604,11 +589,6 @@
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\main.c</FilePath>
-            </File>
-            <File>
-              <FileName>selftest.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Core\Src\selftest.c</FilePath>
             </File>
           </Files>
         </Group>
