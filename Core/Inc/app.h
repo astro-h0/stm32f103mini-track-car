@@ -3,7 +3,7 @@
  * @brief   业务状态机接口：把“延时起步、计圈、掉头、停车、故障”组织成固定流程。
  *
  * 调用关系：main -> board_init() -> app_init() -> 循环 app_tick()。
- * app_tick 内部按 CONTROL_PERIOD_MS(5ms) 调度，非阻塞；状态流转全部在本模块，
+ * app_tick 内部按 CONTROL_PERIOD_MS(2ms) 调度，非阻塞；状态流转全部在本模块，
  * 硬件细节交给 motor / ir_sensor / line_follow / lap_counter / telemetry / board。
  */
 #ifndef APP_H

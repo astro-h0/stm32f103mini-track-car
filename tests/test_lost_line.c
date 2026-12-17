@@ -34,8 +34,8 @@ static void feed(uint8_t mask, uint32_t ms)
 {
     uint32_t t;
     stub_set_mask(mask);
-    for (t = 0; t < ms; t += 5u) {
-        stub_advance(5u);
+    for (t = 0; t < ms; t += CONTROL_PERIOD_MS) {
+        stub_advance(CONTROL_PERIOD_MS);
         app_tick();
     }
 }

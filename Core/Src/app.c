@@ -312,11 +312,25 @@ static void steer_debug(uint8_t mask, int16_t *pl, int16_t *pr)
     if (mask == (uint8_t)IR_CROSS_MASK) {
         /* 十字：保持直行 */
     } else if (blk_l && !blk_r) {
-        l = (int16_t)SPEED_DEBUG_SLOW;
-        r = (int16_t)SPEED_DEBUG_FAST;
+        if (mask & (1u << IR_C)) {
+            /* 左 + 中压黑：线刚开始偏左，中等差速修正 */
+            l = (int16_t)SPEED_DEBUG_SLOW;
+            r = (int16_t)SPEED_DEBUG_FAST;
+        } else {
+            /* 只剩左探头：线已偏出，内轮停转急左转 */
+            l = (int16_t)SPEED_DEBUG_HARD_SLOW;
+            r = (int16_t)SPEED_DEBUG_HARD_FAST;
+        }
     } else if (blk_r && !blk_l) {
-        l = (int16_t)SPEED_DEBUG_FAST;
-        r = (int16_t)SPEED_DEBUG_SLOW;
+        if (mask & (1u << IR_C)) {
+            /* 中 + 右压黑：线刚开始偏右，中等差速修正 */
+            l = (int16_t)SPEED_DEBUG_FAST;
+            r = (int16_t)SPEED_DEBUG_SLOW;
+        } else {
+            /* 只剩右探头：线已偏出，内轮停转急右转 */
+            l = (int16_t)SPEED_DEBUG_HARD_FAST;
+            r = (int16_t)SPEED_DEBUG_HARD_SLOW;
+        }
     } else {
         /* 其余全部直行 */
     }
@@ -550,7 +564,10 @@ static void telemetry_report(uint32_t now, uint8_t mask, int8_t err)
         s_disp_next = now + TELEMETRY_PERIOD_MS;
         display_show_time(run_timer_elapsed_ms(now));
     }
-    if ((int32_t)(now - s_read_next) >= 0) {
+    /* 运行中只刷顶部时间（脏列少、阻塞短），中部遥测行留到停车/非运行态再刷，
+     * 避免每秒约 9ms 的 I2C 阻塞打断高速转弯控制。 */
+    if (s_state != ST_RUN_FWD && s_state != ST_RUN_REV && s_state != ST_UTURN &&
+        (int32_t)(now - s_read_next) >= 0) {
         s_read_next = now + OLED_READINGS_PERIOD_MS;
         display_show_readings(run_timer_elapsed_ms(now), &f);
     }

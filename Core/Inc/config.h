@@ -32,9 +32,8 @@
  * 不再超时自动起步；离开起点后需连续非全黑才开始计数，详见第 14 节。
  * 1 = 调试模式（默认）：循迹转向用调试参数，不认 K1 计时（单圈模式除外）。
  *       - 上电先做 INIT_MS 自检（蜂鸣器常响当作上电提示音），到点直接起跑；
- *       - 基础速度 SPEED_DEBUG = 700（70% 占空比），没有软启动、没有斜坡；
- *       - 转向只看左右两个探头：左黑左转、右黑右转，中间探头不参与判断；
- *         转弯时慢轮 SPEED_DEBUG_SLOW(600)、快轮 SPEED_DEBUG_FAST(850)；
+ *       - 基础速度 SPEED_DEBUG（当前 850 = 85% 占空比），没有软启动、没有斜坡；
+ *       - 转向看左右两个探头：两路压线用 SLOW/FAST 差速，只剩外侧一路用 HARD_SLOW/HARD_FAST 急转；
  *       - 三路全黑（十字）直行通过，**读到全黑立即计一圈**（CROSS_BLACK_MS=0，无时间门槛）；
  *       - 全白、居中、左右同时黑一律直行，丢线不停车、不报故障；
  *       - 计满 DEBUG_UTURN_LAPS（2）圈后刹停并原地掉头，之后继续循迹；
@@ -47,21 +46,22 @@
 #define DEBUG_FULL_SPEED       1
 #endif
 
-#define SPEED_DEBUG            700u    /* 调试模式基础速度：700=70% 占空比 */
+#define SPEED_DEBUG            900u    /* 调试模式直行速度（千分比：900=90% 占空比），以 5cm 停车为准可试 900~1000 */
 #define KEY_HOLD_MS            20u     /* K1 消抖（当前流程不用按键，留作以后加回来） */
 
-/* 调试模式转弯时的两轮速度（只在 steer_debug 里用，直行不看这两个）。
- * 为什么不用“直行速度 ± 差速”：
- *   慢轮太低会掉进电机启动死区（实测 45% 就转不动，等于单轮驱动、原地打滑），
- *   快轮太高又让进弯速度太快、切不过去。所以直接给两个死值：
- *     SLOW = 转弯时慢轮的速度，取“刚好能稳定转起来”的值；
- *     FAST = 转弯时快轮的速度，取“进弯不会冲出去”的值。
- * 调法：慢轮还转不动 -> SLOW 加 30~50；弯道切不过去 -> FAST 加 30~50 或 SLOW 减 30；
- *       进弯甩尾/画龙 -> FAST 减 30~50。
- * 两轮速比 (SLOW/FAST) 决定转弯半径，700 下 600/850 约等于半径 34cm，
- * 正好贴合这类椭圆赛道的大弯。 */
-#define SPEED_DEBUG_SLOW           600u    /* 转弯慢轮（低于 ~550 电机多半转不动） */
-#define SPEED_DEBUG_FAST           850u    /* 转弯快轮（别超过 900，进弯会太快） */
+/* 调试模式转弯时的两轮速度（只在 steer_debug 里用，直行不看这些）。
+ * 分两档：
+ *   两路压黑（0x03/0x06，线刚开始偏）：SLOW / FAST 差速修正；
+ *   只剩外侧一路（0x01/0x04，线已经偏出去）：HARD_SLOW / HARD_FAST 急转，
+ *   内轮给 0（停转/滑行）以外轮 1000 绕内侧探头转弯，半径最小。
+ * 调法：
+ *   弯道切不过去 / 冲出去 -> 减小 SLOW，或把 HARD_SLOW 保持 0；
+ *   进弯来回甩（画龙） -> 增大 SLOW 到 500~550，或降低 FAST；
+ *   直道跑偏/左右摆 -> 先把 SPEED_DEBUG 降 30~50。 */
+#define SPEED_DEBUG_SLOW           450u    /* 转弯慢轮（0x03/0x06） */
+#define SPEED_DEBUG_FAST           1000u   /* 转弯快轮（0x03/0x06） */
+#define SPEED_DEBUG_HARD_SLOW      0u      /* 只剩单侧探头急转时内轮（0=停转，原地绕） */
+#define SPEED_DEBUG_HARD_FAST      1000u   /* 只剩单侧探头急转时外轮 */
 
 /* 调试模式要不要自动掉头：
  *   0 = **只循迹**（master 采用）：十字照常计数，但只用于串口 f= 显示，
@@ -101,7 +101,7 @@
 #define INIT_MS                500u    /* 上电自检：等电池采样稳定、外设就绪 */
 #define START_DELAY_MS         5000u   /* 要求1：停在起点十字上延时 5s 再起步 */
 #ifndef CONTROL_PERIOD_MS
-#define CONTROL_PERIOD_MS      5u      /* 控制周期 5ms -> 200Hz，PD 与程序都按它离散 */
+#define CONTROL_PERIOD_MS      2u      /* 控制周期 2ms -> 500Hz，提高过弯纠偏及时性 */
 #endif
 #define TELEMETRY_PERIOD_MS    100u    /* 串口遥测周期：100ms 一行，够看曲线又不刷屏 */
 #define SOFT_START_MS          300u    /* 起步软启动时长：PWM 从 0 线性升到巡航值 */

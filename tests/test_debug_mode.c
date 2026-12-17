@@ -114,21 +114,21 @@ int main(void)
     CHECK(stub_pwm(0) == straight());
     CHECK(stub_pwm(1) == straight());
 
-    /* ---- 3b) 左黑就左转：左轮慢、右轮快 ---- */
-    feed(0x01u, CONTROL_PERIOD_MS);           /* 只剩左探头 */
+    /* ---- 3b) 左黑就左转：两路压线中等差速，只剩外侧急转 ---- */
+    feed(0x01u, CONTROL_PERIOD_MS);           /* 只剩左探头：急左转 */
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_HARD_SLOW));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_HARD_FAST));
+
+    feed(0x03u, CONTROL_PERIOD_MS);           /* 左 + 中压黑：中等左转 */
     CHECK(pwm_l() == duty_of(SPEED_DEBUG_SLOW));
     CHECK(pwm_r() == duty_of(SPEED_DEBUG_FAST));
 
-    feed(0x03u, CONTROL_PERIOD_MS);           /* 左 + 中压黑 */
-    CHECK(pwm_l() == duty_of(SPEED_DEBUG_SLOW));
-    CHECK(pwm_r() == duty_of(SPEED_DEBUG_FAST));
+    /* ---- 3c) 右黑就右转 ---- */
+    feed(0x04u, CONTROL_PERIOD_MS);           /* 只剩右探头：急右转 */
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_HARD_FAST));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_HARD_SLOW));
 
-    /* ---- 3c) 右黑就右转：左轮快、右轮慢 ---- */
-    feed(0x04u, CONTROL_PERIOD_MS);           /* 只剩右探头 */
-    CHECK(pwm_l() == duty_of(SPEED_DEBUG_FAST));
-    CHECK(pwm_r() == duty_of(SPEED_DEBUG_SLOW));
-
-    feed(0x06u, CONTROL_PERIOD_MS);           /* 中 + 右压黑 */
+    feed(0x06u, CONTROL_PERIOD_MS);           /* 中 + 右压黑：中等右转 */
     CHECK(pwm_l() == duty_of(SPEED_DEBUG_FAST));
     CHECK(pwm_r() == duty_of(SPEED_DEBUG_SLOW));
 

@@ -11,6 +11,8 @@
 - OLED 时间区按 100ms 刷新；中部遥测行放慢到 `OLED_READINGS_PERIOD_MS=1000ms`，减少 I2C 阻塞对 5ms 控制环的影响。
 - 红外极性改为 `IR_ACTIVE_LOW=0`：当前探头模块压黑线 DO 输出高电平、白地输出低电平。此前 `IR_ACTIVE_LOW=1` 时会把白地读成全黑 m=7、把压黑线读成 m=0/5，导致循迹转向相反并且跑出线外（白地）就触发全黑停车。
 - 实车左转弯却右转：软件转向分支本身是“左黑→左轮慢右轮快”，判定为左右电机通道接反，新增 `MOTOR_LR_SWAP=1`，在 `motor_set()` 里交换两路通道输出（所有转向模式统一生效，直行不变）；转向判定改用 `IR_L/IR_R` 位定义。
+- 高速循迹调参：修正 `SPEED_DEBUG_SLOW` 误写成 6200 导致被限幅到 1000（慢轮反而比快轮快）的问题；调试转向改为两档，0x03/0x06 用 `SPEED_DEBUG_SLOW/FAST`（450/1000），0x01/0x04 用 `SPEED_DEBUG_HARD_SLOW/FAST`（0/1000 原地急转）；运行中 OLED 只刷时间区，遥测行停到停车/非运行态再刷，避免每秒约 9ms I2C 阻塞打断转弯控制。
+- 提速：直行 `SPEED_DEBUG=900`；控制周期 `CONTROL_PERIOD_MS` 由 5ms 提到 2ms（500Hz）提高过弯纠偏及时性；`sim_main.c`/`test_lost_line.c` 的测试喂拍改为按 `CONTROL_PERIOD_MS` 步进。
 - OLED 初始化改用与刷新命令一致的 SSD1306 页寻址，并在初始化发送失败后按刷新节拍重试。STM32 I2C1 按 36MHz APB1 配置 400kHz 快速模式，并在 NACK 等总线错误时退出当前写入。
 
 ## 验证结果
