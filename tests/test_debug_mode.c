@@ -25,6 +25,7 @@ void stub_set_mask(uint8_t mask);
 void stub_set_key(int pressed);
 int16_t stub_pwm(uint8_t ch);
 int     stub_beep(void);
+int     stub_reversed(uint8_t ch);
 
 static int g_fail;
 
@@ -52,6 +53,9 @@ static void feed(uint8_t mask, uint32_t ms)
 
 static int duty_of(int speed)
 {
+    if (speed < 0) {
+        speed = -speed;
+    }
     return (int)((int32_t)speed * PWM_ARR / 1000);
 }
 
@@ -114,23 +118,34 @@ int main(void)
     CHECK(stub_pwm(0) == straight());
     CHECK(stub_pwm(1) == straight());
 
-    /* ---- 3b) 左黑就左转：两路压线中等差速，只剩外侧急转 ---- */
-    feed(0x01u, CONTROL_PERIOD_MS);           /* 只剩左探头：急左转 */
-    CHECK(pwm_l() == duty_of(SPEED_DEBUG_HARD_SLOW));
-    CHECK(pwm_r() == duty_of(SPEED_DEBUG_HARD_FAST));
-
-    feed(0x03u, CONTROL_PERIOD_MS);           /* 左 + 中压黑：中等左转 */
+    /* ---- 3b) 左黑就左转：两路压线内轮滑行，只剩外侧内轮反转急转 ---- */
+    feed(0x03u, CONTROL_PERIOD_MS);           /* 左 + 中压黑：外轮满速、内轮滑行 */
     CHECK(pwm_l() == duty_of(SPEED_DEBUG_SLOW));
     CHECK(pwm_r() == duty_of(SPEED_DEBUG_FAST));
 
-    /* ---- 3c) 右黑就右转 ---- */
-    feed(0x04u, CONTROL_PERIOD_MS);           /* 只剩右探头：急右转 */
-    CHECK(pwm_l() == duty_of(SPEED_DEBUG_HARD_FAST));
-    CHECK(pwm_r() == duty_of(SPEED_DEBUG_HARD_SLOW));
+    feed(0x01u, CONTROL_PERIOD_MS);           /* 只剩左探头：左轮反转急左转 */
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_HARD_SLOW));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_HARD_FAST));
+#if SPEED_DEBUG_HARD_SLOW < 0
+    CHECK(stub_reversed(PWM_L_CH));
+#endif
 
-    feed(0x06u, CONTROL_PERIOD_MS);           /* 中 + 右压黑：中等右转 */
+    /* ---- 3c) 右黑就右转 ---- */
+    feed(0x06u, CONTROL_PERIOD_MS);           /* 中 + 右压黑：外轮满速、内轮滑行 */
     CHECK(pwm_l() == duty_of(SPEED_DEBUG_FAST));
     CHECK(pwm_r() == duty_of(SPEED_DEBUG_SLOW));
+
+    feed(0x04u, CONTROL_PERIOD_MS);           /* 只剩右探头：右轮反转急右转 */
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG_HARD_FAST));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG_HARD_SLOW));
+#if SPEED_DEBUG_HARD_SLOW < 0
+    CHECK(stub_reversed(PWM_R_CH));
+#endif
+
+    /* ---- 3d) 丢线（全白）：按居中直行找线，不原地打转 ---- */
+    feed(0x00u, CONTROL_PERIOD_MS);
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG));
 
     /* ---- 4) 十字：直行 + 计圈（全黑 >= CROSS_BLACK_MS 才计一次） ---- */
     feed(0x02u, 400u);                        /* 压回中线，足够重新武装 */

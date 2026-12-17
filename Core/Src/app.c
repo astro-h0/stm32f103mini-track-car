@@ -124,18 +124,23 @@ static void fault(uint8_t code, uint32_t now)
  * 齿轮箱、轮胎直径、L298N 两路压降）。默认 0 表示不做补偿，
  * 车如果直行时往一边偏，按 config.h 的说明填正/负值。
  */
-static void out_pwm(int16_t l, int16_t r)
+static void out_pwm_range(int16_t l, int16_t r, int16_t lo)
 {
     r = (int16_t)(r + MOTOR_TRIM);
 
-    if (l < 0)    { l = 0; }
+    if (l < lo)   { l = lo; }
     if (l > 1000) { l = 1000; }
-    if (r < 0)    { r = 0; }
+    if (r < lo)   { r = lo; }
     if (r > 1000) { r = 1000; }
 
     motor_set(l, r);
     s_pwm_l = l;
     s_pwm_r = r;
+}
+
+static void out_pwm(int16_t l, int16_t r)
+{
+    out_pwm_range(l, r, 0);
 }
 
 /** 开始正向跑圈：重置传感器滤波、圈数、本圈计时与基准速度。 */
@@ -313,21 +318,21 @@ static void steer_debug(uint8_t mask, int16_t *pl, int16_t *pr)
         /* 十字：保持直行 */
     } else if (blk_l && !blk_r) {
         if (mask & (1u << IR_C)) {
-            /* 左 + 中压黑：线刚开始偏左，中等差速修正 */
+            /* 左 + 中压黑：线刚开始偏左，内轮差速 + 外轮满速 */
             l = (int16_t)SPEED_DEBUG_SLOW;
             r = (int16_t)SPEED_DEBUG_FAST;
         } else {
-            /* 只剩左探头：线已偏出，内轮停转急左转 */
+            /* 只剩左探头：线已偏出，内轮反转急左转 */
             l = (int16_t)SPEED_DEBUG_HARD_SLOW;
             r = (int16_t)SPEED_DEBUG_HARD_FAST;
         }
     } else if (blk_r && !blk_l) {
         if (mask & (1u << IR_C)) {
-            /* 中 + 右压黑：线刚开始偏右，中等差速修正 */
+            /* 中 + 右压黑：线刚开始偏右，内轮差速 + 外轮满速 */
             l = (int16_t)SPEED_DEBUG_FAST;
             r = (int16_t)SPEED_DEBUG_SLOW;
         } else {
-            /* 只剩右探头：线已偏出，内轮停转急右转 */
+            /* 只剩右探头：线已偏出，内轮反转急右转 */
             l = (int16_t)SPEED_DEBUG_HARD_FAST;
             r = (int16_t)SPEED_DEBUG_HARD_SLOW;
         }
@@ -351,11 +356,11 @@ static void run_simple(uint8_t mask)
     s_base = (int16_t)SPEED_DEBUG;      /* 直行基准速度（遥测/掉头停车也用它） */
 
     if (mask == 0u) {
-        mask = (uint8_t)(1u << IR_C);   /* 全白按“居中”处理：继续直行找线 */
+        mask = (uint8_t)(1u << IR_C);   /* 丢线按“居中”处理：继续直行找线 */
     }
 
     steer_debug(mask, &l, &r);
-    out_pwm(l, r);
+    out_pwm_range(l, r, -1000);
 }
 
 /* K1 按键扫描已移除：当前调试模式改为“上电即跑”，正式流程是定时自动起步，

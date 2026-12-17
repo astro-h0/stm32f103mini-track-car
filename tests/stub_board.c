@@ -35,6 +35,11 @@ int stub_braked(uint8_t ch)
            s_pwm[ch] == (int16_t)PWM_ARR;
 }
 
+int stub_reversed(uint8_t ch)
+{
+    return ch < 2u && s_dir[ch][0] == 0u && s_dir[ch][1] == 1u;
+}
+
 uint32_t millis(void)
 {
     return s_ms;
