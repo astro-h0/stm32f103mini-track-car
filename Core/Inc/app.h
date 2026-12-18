@@ -18,12 +18,12 @@ typedef enum {
     ST_DOWNHILL,      /* 低速下坡：离开起点 T 标并稳定非全黑后转普通循迹 */
     ST_TRACK,         /* 普通循迹中，检测并统计十字 */
     ST_GO_STRAIGHT,   /* 十字处直行通过：固定同速保持 STRAIGHT_HOLD_MS */
-    ST_TURN_LEFT,     /* 预留：feat/b2-basic-turn，十字处左转 90° */
-    ST_TURN_RIGHT,    /* 预留：feat/b2-basic-turn，十字处右转 90° */
+    ST_TURN_LEFT,     /* 十字处原地左转 90° + 慢速找线 */
+    ST_TURN_RIGHT,    /* 十字处原地右转 90° + 慢速找线 */
     ST_CLIMB,         /* 预留：feat/b2-basic-climb，上坡并在坡顶 T 标停车 */
-    ST_STOP,          /* 预留：停车抱闸、停表保持 */
-    ST_DONE,          /* 预留：已停稳，保持制动，OLED 显示冻结时间 */
-    ST_FAULT          /* 故障：滑行，LED 按故障码闪烁（1=低压） */
+    ST_STOP,          /* 停车：立即抱闸、停表，保持 BRAKE_HOLD_MS */
+    ST_DONE,          /* 已停稳：保持制动，OLED 显示冻结时间 */
+    ST_FAULT          /* 故障：滑行，LED 按故障码闪烁（1=低压，2=转弯找不到线） */
 } app_state_t;
 
 /** 业务初始化：复位所有状态与计数器，上电后调用一次。 */
@@ -35,7 +35,7 @@ void         app_tick(void);
 /** 当前状态（调试/显示用）。 */
 app_state_t  app_state(void);
 
-/** 当前故障码：0=无故障，1=低压。 */
+/** 当前故障码：0=无故障，1=低压，2=转弯找线超时。 */
 uint8_t      app_fault_code(void);
 
 /** 已完成圈数（到达终点停车后为 1；OLED 分支尚无终点，恒为 0）。 */

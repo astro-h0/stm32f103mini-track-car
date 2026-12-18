@@ -211,20 +211,17 @@ static void test_oled_and_downhill(void)
     memcpy(fb_p2, stub_oled_fb(), sizeof(fb_p2));
     pass_straight(2u, fb_p2);                /* p2 STRAIGHT */
 
-    /* p3 = 左上角 LEFT：本分支按直行占位，但进度行必须已经显示 LEFT。 */
+    /* p3 = 左上角 LEFT：确认后进入原地左转，进度行显示 LEFT，状态条变 LEFT。 */
     memcpy(fb_p2, stub_oled_fb(), sizeof(fb_p2));
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == 3u);
-    CHECK(app_state() == ST_GO_STRAIGHT);
+    CHECK(app_state() == ST_TURN_LEFT);
     memcpy(fb_p3, stub_oled_fb(), sizeof(fb_p3));
     CHECK(progress_differs(fb_p2, fb_p3));   /* 上一格 P=02 STRAIGHT -> P=03 LEFT */
-    CHECK(status_differs(fb_p2, fb_p3));     /* TRACK -> GO */
-
-    /* 直行保持结束回普通循迹；时间一直在走，未停表。 */
-    feed(0x07u, STRAIGHT_HOLD_MS);
-    CHECK(app_state() == ST_TRACK);
-    CHECK(app_cross_count() == 3u);
-    CHECK(run_timer_is_running() == 1u);
+    CHECK(status_differs(fb_p2, fb_p3));     /* TRACK -> LEFT */
+    CHECK(region_ink(fb_p3, 24, 40) > 0);
+    CHECK(region_ink(fb_p3, 56, 64) > 0);
+    CHECK(run_timer_is_running() == 1u);     /* 转弯中时间不停表 */
     CHECK(app_fault_code() == 0u);
 }
 
