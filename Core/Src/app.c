@@ -1,6 +1,7 @@
 /**
  * @file    app.c
- * @brief   初级地图（OLED 分支）状态机：K1 起表、下坡、循迹、十字计数与显示。
+ * @brief   初级地图（转弯分支）状态机：K1 起表、下坡、循迹、十字计数、
+ *          按路线表直行通过 / 90° 左右转弯，OLED 显示时间/状态/进度。
  *
  * 流程：
  *   1. ST_INIT：上电自检 INIT_MS，电池电压过低报故障 1；
@@ -8,11 +9,14 @@
  *   3. ST_DOWNHILL：两轮 DESCENT_PWM 低速下坡；离开起点 T 标并连续非全黑
  *      CROSS_REARM_MS 后进入 ST_TRACK 并武装十字检测（起点不计入 p）；
  *   4. ST_TRACK：三路红外差速循迹；三路全黑连续 CROSS_DEBOUNCE_MS 确认十字：
- *        p++ -> 查 route_cmd(p) -> 刷新 OLED 进度行 "P=xx CMD"
- *        -> ST_GO_STRAIGHT 直行通过 STRAIGHT_HOLD_MS -> 回 ST_TRACK 重新武装。
- *      本分支只实现显示与计数：LEFT / RIGHT / CLIMB 也先按直行通过占位，
- *      分别由 feat/b2-basic-turn、feat/b2-basic-climb 替换；
- *   5. 底部状态条：READY / DOWNHILL / TRACK / GO；顶部时间每 100ms 刷新。
+ *        p++ -> 查 route_cmd(p) -> 刷新 OLED 进度行 "P=xx CMD"，按指令分派：
+ *          ROUTE_STRAIGHT -> ST_GO_STRAIGHT：两轮同速直行 STRAIGHT_HOLD_MS；
+ *          ROUTE_LEFT/RIGHT -> ST_TURN_LEFT/RIGHT：原地差速转 TURN90_MS 后
+ *              慢速找线（中线压黑即回循迹，线偏到对侧则反向回正，超时报故障 2）；
+ *          ROUTE_CLIMB/STOP -> 坡道前安全停车（上坡由 feat/b2-basic-climb 替换）；
+ *      每次路口处理完都重新武装，避免同一个十字重复计数；
+ *   5. ST_STOP：当拍抱闸并停表，保持 BRAKE_HOLD_MS 后进入 ST_DONE；
+ *   6. ST_DONE：持续制动，OLED 显示冻结时间与 STOP。
  */
 #include "app.h"
 #include "config.h"
@@ -61,6 +65,7 @@ static uint32_t    s_clear_t0;       /* 连续非全黑起始时刻（ms） */
 static uint8_t     s_cross_no;       /* 已确认的十字序号 p（0 = 尚未经过十字） */
 static uint8_t     s_cross_started;  /* 正在统计连续全黑时长（十字去抖） */
 static uint32_t    s_cross_t0;       /* 连续全黑起始时刻（ms） */
+static uint32_t    s_stop_t0;        /* 到达终点/坡道前停车时刻（ms） */
 static int16_t     s_pwm_l;          /* 最近一次左轮 PWM（遥测用） */
 static int16_t     s_pwm_r;          /* 最近一次右轮 PWM（遥测用） */
 
@@ -81,7 +86,7 @@ static void go(app_state_t s, uint32_t now)
     s_enter = now;
 }
 
-/** 进入故障状态：立即断输出（电机滑行），停表并显示 FAULT。 */
+/** 进入故障状态：立即断输出（电机滑行），停表并显示 FAULT（1=低压，2=转弯找线超时）。 */
 static void fault(uint8_t code, uint32_t now)
 {
     motor_coast();
@@ -186,17 +191,132 @@ static void start_run(uint32_t now)
     go(ST_DOWNHILL, now);
 }
 
-/** 十字确认后的统一处理：p 已自增，更新 OLED 进度并直行通过路口。 */
+/** 检测到 ROUTE_CLIMB/STOP 占位停车：当拍抱闸并冻结计时。 */
+static void start_stop(uint32_t now)
+{
+    s_stop_t0 = now;
+    motor_brake();
+    run_timer_stop(now);
+    dbg_printf("run_stop p=%u ms=%u\n", (unsigned)s_cross_no,
+               (unsigned)run_timer_elapsed_ms(now));
+    display_show_time(run_timer_elapsed_ms(now));
+    display_show_status("STOP");
+    s_pwm_l = 0;
+    s_pwm_r = 0;
+    go(ST_STOP, now);
+}
+
+/** 停车保持 BRAKE_HOLD_MS 后进入 ST_DONE（保持制动、冻结时间）。 */
+static void stop_step(uint32_t now)
+{
+    if ((uint32_t)(now - s_stop_t0) < BRAKE_HOLD_MS) {
+        motor_brake();
+    } else {
+        s_pwm_l = 0;
+        s_pwm_r = 0;
+        led_set(1);
+        beep_set(1);
+        go(ST_DONE, now);
+    }
+}
+
+/**
+ * 原地差速转：left 的含义是“车体物理方向左转”，left=0 为物理右转。
+ * outer 为外轮（正数 = 前进）；inner 为内轮带符号指令（负值 = 反转，直接来自 config.h）。
+ * 本车循迹链路左右整体镜像（见 config.h TURN_MIRROR）：物理左转要发逻辑右转指令。
+ */
+static void pivot(uint8_t left, int16_t outer, int16_t inner)
+{
+#if TURN_MIRROR
+    left = left ? 0u : 1u;
+#endif
+    if (left) {
+        out_pwm(inner, outer);
+    } else {
+        out_pwm(outer, inner);
+    }
+}
+
+/** 十字确认后的分派：p 已自增，查表决定直行 / 90° 转弯 / 停车。 */
 static void confirm_cross(uint32_t now)
 {
     route_cmd_t cmd = route_cmd(s_cross_no);
 
-    /* 本分支所有指令都先直行通过；LEFT/RIGHT/CLIMB 的显示仍按路线表原样给出。 */
     dbg_printf("cross p=%u cmd=%u t=%u\n", (unsigned)s_cross_no, (unsigned)cmd,
                (unsigned)run_timer_elapsed_ms(now));
     display_show_progress(s_cross_no, cmd);
-    display_show_status("GO");
-    go(ST_GO_STRAIGHT, now);
+
+    switch (cmd) {
+    case ROUTE_LEFT:
+        display_show_status("LEFT");
+        go(ST_TURN_LEFT, now);
+        break;
+    case ROUTE_RIGHT:
+        display_show_status("RIGHT");
+        go(ST_TURN_RIGHT, now);
+        break;
+    case ROUTE_STRAIGHT:
+        display_show_status("GO");
+        go(ST_GO_STRAIGHT, now);
+        break;
+    case ROUTE_CLIMB:
+        /* 上坡功能由 feat/b2-basic-climb 实现；本分支在坡道前安全停车。 */
+    case ROUTE_STOP:
+    default:
+        s_fwd_cnt++;
+        start_stop(now);
+        break;
+    }
+}
+
+/**
+ * 90° 转弯一拍（left=1 左转 / left=0 右转）：
+ *   阶段 A（TURN90_MS 内）：原地差速旋转；
+ *   阶段 B（之后）：慢速找线——中间探头压黑即找到新方向中线，回普通循迹；
+ *                   左转时线偏到右探头说明转过头，改慢速右转回正（右转对称）；
+ *                   阶段 B 超过 TURN_FIND_TIMEOUT_MS 仍未找到 -> 故障 2。
+ */
+static void turn_step(uint32_t now, uint8_t mask, uint8_t left)
+{
+    uint32_t elapsed = (uint32_t)(now - s_enter);
+    uint8_t  blk_l = (uint8_t)(mask & (1u << IR_L));
+    uint8_t  blk_c = (uint8_t)(mask & (1u << IR_C));
+    uint8_t  blk_r = (uint8_t)(mask & (1u << IR_R));
+    uint8_t  see_l = blk_l;      /* 车体物理左侧探头压黑 */
+    uint8_t  see_r = blk_r;      /* 车体物理右侧探头压黑 */
+
+#if TURN_MIRROR
+    /* 本车传感器左右整体镜像：IR_L 实际装在车体右侧（见 config.h TURN_MIRROR）。 */
+    see_l = blk_r;
+    see_r = blk_l;
+#endif
+
+    if (elapsed < TURN90_MS) {
+        pivot(left, (int16_t)TURN90_OUTER_PWM, (int16_t)TURN90_INNER_PWM);
+        return;
+    }
+
+    if (blk_c) {
+        /* 中线已找回：回普通循迹并重新武装十字检测。 */
+        s_finish_armed  = 0u;
+        s_clear_started = 0u;
+        s_cross_started = 0u;
+        display_show_status("TRACK");
+        go(ST_TRACK, now);
+        run_simple(mask);
+        return;
+    }
+
+    if (elapsed >= TURN90_MS + TURN_FIND_TIMEOUT_MS) {
+        fault(2, now);
+        return;
+    }
+
+    if (left) {
+        pivot(see_r ? 0u : 1u, (int16_t)TURN_FIND_PWM, (int16_t)TURN_FIND_INNER_PWM);
+    } else {
+        pivot(see_l ? 1u : 0u, (int16_t)TURN_FIND_PWM, (int16_t)TURN_FIND_INNER_PWM);
+    }
 }
 
 /** 十字处直行通过一拍：同速直行直到 STRAIGHT_HOLD_MS 后回到普通循迹。 */
@@ -344,6 +464,26 @@ static void step(uint32_t now)
         straight_step(now, mask);
         break;
 
+    case ST_TURN_LEFT:
+        led_set(1);
+        turn_step(now, mask, 1u);
+        break;
+
+    case ST_TURN_RIGHT:
+        led_set(1);
+        turn_step(now, mask, 0u);
+        break;
+
+    case ST_STOP:
+        stop_step(now);
+        break;
+
+    case ST_DONE:
+        /* 保持制动，OLED 时间/状态冻结；蜂鸣器响 BEEP_DONE_MS 后静音 */
+        led_set(1);
+        beep_set((now - s_enter) < BEEP_DONE_MS ? 1 : 0);
+        break;
+
     case ST_FAULT:
         fault_led(now);
         break;
@@ -372,6 +512,7 @@ void app_init(void)
     s_clear_t0      = 0u;
     s_cross_started = 0u;
     s_cross_t0      = 0u;
+    s_stop_t0       = 0u;
     s_key_hold      = 0;
 
     {
