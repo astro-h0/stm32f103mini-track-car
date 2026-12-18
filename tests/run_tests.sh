@@ -26,6 +26,7 @@ run_case() {
 LOGIC=("$SRC/route.c" "$SRC/motor.c" "$SRC/ir_sensor.c" "$SRC/telemetry.c" "$SRC/app.c")
 BASIC_OLED=(test_basic_oled.c stub_board.c stub_oled.c "${LOGIC[@]}" "$SRC/run_timer.c" "$SRC/display.c")
 BASIC_TURN=(test_basic_turn.c stub_board.c stub_oled.c "${LOGIC[@]}" "$SRC/run_timer.c" "$SRC/display.c")
+BASIC_CLIMB=(test_basic_climb.c stub_board.c stub_oled.c "${LOGIC[@]}" "$SRC/run_timer.c" "$SRC/display.c")
 
 $CC "${CFLAGS[@]}" "${INC[@]}" test_route.c "$SRC/route.c" -o "$BUILD/test_route" || exit 1
 run_case "route table" ./"$BUILD/test_route"
@@ -35,6 +36,9 @@ run_case "basic oled" ./"$BUILD/test_basic_oled"
 
 $CC "${CFLAGS[@]}" "${INC[@]}" "${BASIC_TURN[@]}" -o "$BUILD/test_basic_turn" || exit 1
 run_case "basic turn" ./"$BUILD/test_basic_turn"
+
+$CC "${CFLAGS[@]}" "${INC[@]}" "${BASIC_CLIMB[@]}" -o "$BUILD/test_basic_climb" || exit 1
+run_case "basic climb" ./"$BUILD/test_basic_climb"
 
 $CC "${CFLAGS[@]}" "${INC[@]}" test_debug_mode.c stub_board.c "${LOGIC[@]}" -o "$BUILD/test_debug_mode" || exit 1
 run_case "steering / start / straight pass" ./"$BUILD/test_debug_mode"

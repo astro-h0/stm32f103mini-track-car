@@ -150,7 +150,7 @@
  *   转不够 90°（转完中线在车左侧/找不到线）-> 每次 +20~30ms；
  *   转过头（转完线跑到车右侧、回正才找到）-> 每次 -20~30ms；
  *   原地转不动/打滑 -> 同时提高 OUTER 与 INNER 的绝对值。 */
-#define TURN90_MS              340u
+#define TURN90_MS              440u
 #define TURN90_OUTER_PWM       800     /* 转弯外轮（正转） */
 #define TURN90_INNER_PWM       (-700)  /* 转弯内轮（负值 = 反转） */
 
@@ -169,6 +169,22 @@
  * 只影响原地转弯与转弯找线修正，不改变普通循迹的任何行为。 */
 #ifndef TURN_MIRROR
 #define TURN_MIRROR            1
+#endif
+
+/* ===================== 17. 初级地图：上坡定时直行并停车 ===================== */
+/* p11 查表得到 ROUTE_CLIMB 后进入 ST_CLIMB，此后不再使用循迹探头：
+ *   不弱修正、不识别 T 标/左侧黑线，两轮同速 CLIMB_PWM 直线冲坡；
+ *   从确认 p11 起持续 CLIMB_RUN_MS 后，当拍停表、两轮短路抱闸进入 ST_STOP。
+ * 标定：没到坡顶就停 -> 加大 CLIMB_RUN_MS（每次 +100~200ms）或检查电量；
+ *       冲过坡顶/停不稳 -> 减小 CLIMB_RUN_MS（每次 -100~200ms）或调低 CLIMB_PWM。 */
+#define CLIMB_RUN_MS           1000u   /* 确认 p11 后直线冲坡时长（ms） */
+#define CLIMB_PWM              1000u   /* 上坡直行速度（千分比，1000=满占空比） */
+
+/* 坡道驻车：停稳后（ST_DONE）两轮继续保持小 PWM 向上顶，防止短路抱闸在斜坡上缓慢后溜。
+ * 0 = 纯短路抱闸（默认，先实车看抱闸够不够）；若停车后仍缓慢后溜，改成 250~350 实车标定，
+ * 以“能稳稳停住且不向前蠕动”为准。 */
+#ifndef CLIMB_HOLD_PWM
+#define CLIMB_HOLD_PWM         0
 #endif
 
 #endif /* CONFIG_H */

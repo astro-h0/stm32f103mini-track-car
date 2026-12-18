@@ -173,7 +173,7 @@ static void test_full_route(void)
     uint32_t start_ms = begin_track();
     uint32_t frozen;
 
-    printf("basic turn: full basic-map route (11 crosses, 2 left turns, stop at p11)\n");
+    printf("basic turn: full basic-map route (11 crosses, 2 left turns, climb T-stop)\n");
 
     /* 去抖：只黑 6ms（< CROSS_DEBOUNCE_MS）不算十字；回白地后重新计时。 */
     feed(0x07u, CROSS_DEBOUNCE_MS - CONTROL_PERIOD_MS);
@@ -195,16 +195,30 @@ static void test_full_route(void)
     pass_straight(9u);
     pass_straight(10u);
 
-    /* p11 = ROUTE_CLIMB：本分支占位为坡道前安全停车（上坡交给 feat/b2-basic-climb）。 */
+    /* p11 = ROUTE_CLIMB：进入上坡（ST_CLIMB），不再看探头，定时直行满 CLIMB_RUN_MS 停车。 */
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == 11u);
-    CHECK(app_state() == ST_STOP);
-    CHECK(app_fwd_laps() == 1u);
-    CHECK(app_fault_code() == 0u);
-    CHECK(stub_braked(0) && stub_braked(1));
-    CHECK(run_timer_is_running() == 0u);
-    frozen = run_timer_elapsed_ms(millis());
-    CHECK(frozen == millis() - start_ms);
+    CHECK(app_state() == ST_CLIMB);
+    CHECK(app_fwd_laps() == 0u);
+    CHECK(run_timer_is_running() == 1u);
+
+    /* 确认 p11 当拍即开始计时；满 CLIMB_RUN_MS 前 1 拍仍直行，满时当拍停表抱闸。 */
+    {
+        uint32_t t_stop = millis() + CLIMB_RUN_MS;
+        feed(0x02u, CLIMB_RUN_MS - CONTROL_PERIOD_MS);
+        CHECK(app_state() == ST_CLIMB);
+        CHECK(app_fwd_laps() == 0u);
+        CHECK(pwm_l() == duty_of(CLIMB_PWM));
+        CHECK(pwm_r() == duty_of(CLIMB_PWM));
+        feed(0x02u, CONTROL_PERIOD_MS);
+        CHECK(app_state() == ST_STOP);
+        CHECK(app_fwd_laps() == 1u);
+        CHECK(app_fault_code() == 0u);
+        CHECK(stub_braked(0) && stub_braked(1));
+        CHECK(run_timer_is_running() == 0u);
+        frozen = run_timer_elapsed_ms(millis());
+        CHECK(frozen == t_stop - start_ms);
+    }
 
     /* 抱闸保持 BRAKE_HOLD_MS 后进入 ST_DONE，继续制动、时间冻结。 */
     feed(0x02u, BRAKE_HOLD_MS + CONTROL_PERIOD_MS);

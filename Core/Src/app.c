@@ -13,7 +13,9 @@
  *          ROUTE_STRAIGHT -> ST_GO_STRAIGHT：两轮同速直行 STRAIGHT_HOLD_MS；
  *          ROUTE_LEFT/RIGHT -> ST_TURN_LEFT/RIGHT：原地差速转 TURN90_MS 后
  *              慢速找线（中线压黑即回循迹，线偏到对侧则反向回正，超时报故障 2）；
- *          ROUTE_CLIMB/STOP -> 坡道前安全停车（上坡由 feat/b2-basic-climb 替换）；
+ *          ROUTE_CLIMB -> ST_CLIMB：不再使用循迹探头，两轮同速 CLIMB_PWM 直线冲坡，
+ *              从确认 p11 起满 CLIMB_RUN_MS 后当拍停表、抱闸并进入 ST_STOP；
+ *          ROUTE_STOP/default -> 安全停车；
  *      每次路口处理完都重新武装，避免同一个十字重复计数；
  *   5. ST_STOP：当拍抱闸并停表，保持 BRAKE_HOLD_MS 后进入 ST_DONE；
  *   6. ST_DONE：持续制动，OLED 显示冻结时间与 STOP。
@@ -191,7 +193,7 @@ static void start_run(uint32_t now)
     go(ST_DOWNHILL, now);
 }
 
-/** 检测到 ROUTE_CLIMB/STOP 占位停车：当拍抱闸并冻结计时。 */
+/** 检测到终点 T 标（或 ROUTE_STOP）：当拍抱闸并冻结计时。 */
 static void start_stop(uint32_t now)
 {
     s_stop_t0 = now;
@@ -260,7 +262,12 @@ static void confirm_cross(uint32_t now)
         go(ST_GO_STRAIGHT, now);
         break;
     case ROUTE_CLIMB:
-        /* 上坡功能由 feat/b2-basic-climb 实现；本分支在坡道前安全停车。 */
+        display_show_status("CLIMB");
+        s_finish_armed  = 0u;
+        s_clear_started = 0u;
+        s_cross_started = 0u;
+        go(ST_CLIMB, now);
+        break;
     case ROUTE_STOP:
     default:
         s_fwd_cnt++;
@@ -317,6 +324,21 @@ static void turn_step(uint32_t now, uint8_t mask, uint8_t left)
     } else {
         pivot(see_l ? 1u : 0u, (int16_t)TURN_FIND_PWM, (int16_t)TURN_FIND_INNER_PWM);
     }
+}
+
+/**
+ * 上坡一拍（ST_CLIMB）：完全忽略循迹探头，两轮同速 CLIMB_PWM 直行；
+ * 从确认 p11 进入本状态起满 CLIMB_RUN_MS，当拍停表、短路抱闸并进入 ST_STOP
+ * （随后 ST_DONE 保持制动/坡道驻车、冻结时间）。
+ */
+static void climb_step(uint32_t now)
+{
+    if ((uint32_t)(now - s_enter) >= CLIMB_RUN_MS) {
+        s_fwd_cnt++;
+        start_stop(now);
+        return;
+    }
+    out_pwm((int16_t)CLIMB_PWM, (int16_t)CLIMB_PWM);
 }
 
 /** 十字处直行通过一拍：同速直行直到 STRAIGHT_HOLD_MS 后回到普通循迹。 */
@@ -474,14 +496,25 @@ static void step(uint32_t now)
         turn_step(now, mask, 0u);
         break;
 
+    case ST_CLIMB:
+        led_set(1);
+        climb_step(now);
+        break;
+
     case ST_STOP:
         stop_step(now);
         break;
 
     case ST_DONE:
-        /* 保持制动，OLED 时间/状态冻结；蜂鸣器响 BEEP_DONE_MS 后静音 */
+        /* 保持制动（或坡道驻车小 PWM 向上顶），OLED 时间/状态冻结；
+         * 蜂鸣器响 BEEP_DONE_MS 后静音 */
         led_set(1);
         beep_set((now - s_enter) < BEEP_DONE_MS ? 1 : 0);
+#if CLIMB_HOLD_PWM > 0
+        out_pwm((int16_t)CLIMB_HOLD_PWM, (int16_t)CLIMB_HOLD_PWM);
+#else
+        motor_brake();
+#endif
         break;
 
     case ST_FAULT:

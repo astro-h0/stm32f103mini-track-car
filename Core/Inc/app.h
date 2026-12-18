@@ -20,9 +20,9 @@ typedef enum {
     ST_GO_STRAIGHT,   /* 十字处直行通过：固定同速保持 STRAIGHT_HOLD_MS */
     ST_TURN_LEFT,     /* 十字处原地左转 90° + 慢速找线 */
     ST_TURN_RIGHT,    /* 十字处原地右转 90° + 慢速找线 */
-    ST_CLIMB,         /* 预留：feat/b2-basic-climb，上坡并在坡顶 T 标停车 */
+    ST_CLIMB,         /* 上坡：离开 p11 全黑区后武装，识别坡顶 T 标后停车 */
     ST_STOP,          /* 停车：立即抱闸、停表，保持 BRAKE_HOLD_MS */
-    ST_DONE,          /* 已停稳：保持制动，OLED 显示冻结时间 */
+    ST_DONE,          /* 已停稳：保持制动（或坡道驻车 PWM），OLED 显示冻结时间 */
     ST_FAULT          /* 故障：滑行，LED 按故障码闪烁（1=低压，2=转弯找不到线） */
 } app_state_t;
 
