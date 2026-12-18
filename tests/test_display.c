@@ -501,11 +501,56 @@ static void test_init_retry(void)
     }
 }
 
+/* 路线进度行：y=24..39，1 倍 ASCII，左起 x=1；不侵占时间区和状态条。 */
+static void test_progress(void)
+{
+    uint8_t a[FB_SIZE];
+    uint8_t b[FB_SIZE];
+    box bb;
+
+    blank_screen();
+    display_show_progress(0u, ROUTE_STOP);       /* "P=00 ----" */
+    snapshot(a);
+    CHECK(region_ink(a, 0, 24) == 0);
+    CHECK(region_ink(a, 40, FB_H) == 0);
+    bb = fb_bbox(a, 24, 40);
+    CHECK(bb.y0 == 24 && bb.y1 == 30);
+    CHECK(bb.x0 == 1);
+    CHECK(bb.x1 == 1 + 9 * 6 - 2);               /* 9 字符：x=1..53 */
+
+    /* 不同序号/指令刷新同一行：旧内容被清掉，仍只占 y=24..30。 */
+    display_show_progress(3u, ROUTE_LEFT);       /* "P=03 LEFT" */
+    snapshot(b);
+    CHECK(memcmp(a, b, FB_SIZE) != 0);
+    CHECK(region_ink(b, 0, 24) == 0);
+    CHECK(region_ink(b, 40, FB_H) == 0);
+    bb = fb_bbox(b, 24, 40);
+    CHECK(bb.y0 == 24 && bb.y1 == 30);
+    CHECK(bb.x0 == 1 && bb.x1 == 1 + 9 * 6 - 2);
+
+    display_show_progress(11u, ROUTE_CLIMB);     /* "P=11 CLIMB" */
+    snapshot(a);
+    CHECK(memcmp(a, b, FB_SIZE) != 0);
+    bb = fb_bbox(a, 24, 40);
+    CHECK(bb.x1 == 1 + 10 * 6 - 2);              /* 10 字符：x=1..59 */
+
+    /* 进度行不动顶部时间与底部状态条。 */
+    blank_screen();
+    display_show_time(12345u);
+    display_show_status("TRACK");
+    snapshot(a);
+    display_show_progress(6u, ROUTE_LEFT);
+    snapshot(b);
+    CHECK(memcmp(a, b, 3u * FB_W) == 0);         /* y=0..23 不变 */
+    CHECK(memcmp(a + 7u * FB_W, b + 7u * FB_W, FB_W) == 0);  /* y=56..63 不变 */
+}
+
 int main(void)
 {
     test_init();
     test_time();
     test_status();
+    test_progress();
     test_failure_drop();
     test_init_retry();
 

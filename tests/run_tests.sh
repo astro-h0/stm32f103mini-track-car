@@ -23,17 +23,17 @@ run_case() {
     fi
 }
 
-LOGIC=("$SRC/motor.c" "$SRC/ir_sensor.c" "$SRC/telemetry.c" "$SRC/app.c")
-ONE_LAP=(test_one_lap.c stub_board.c stub_oled.c "${LOGIC[@]}" "$SRC/run_timer.c" "$SRC/display.c")
+LOGIC=("$SRC/route.c" "$SRC/motor.c" "$SRC/ir_sensor.c" "$SRC/telemetry.c" "$SRC/app.c")
+BASIC_OLED=(test_basic_oled.c stub_board.c stub_oled.c "${LOGIC[@]}" "$SRC/run_timer.c" "$SRC/display.c")
 
-$CC "${CFLAGS[@]}" "${INC[@]}" "${ONE_LAP[@]}" -o "$BUILD/test_one_lap" || exit 1
-run_case "one lap" ./"$BUILD/test_one_lap"
+$CC "${CFLAGS[@]}" "${INC[@]}" test_route.c "$SRC/route.c" -o "$BUILD/test_route" || exit 1
+run_case "route table" ./"$BUILD/test_route"
 
-$CC "${CFLAGS[@]}" -DMOTOR_TRIM=60 "${INC[@]}" "${ONE_LAP[@]}" -o "$BUILD/test_one_lap_trim" || exit 1
-run_case "one lap motor trim" ./"$BUILD/test_one_lap_trim"
+$CC "${CFLAGS[@]}" "${INC[@]}" "${BASIC_OLED[@]}" -o "$BUILD/test_basic_oled" || exit 1
+run_case "basic oled" ./"$BUILD/test_basic_oled"
 
 $CC "${CFLAGS[@]}" "${INC[@]}" test_debug_mode.c stub_board.c "${LOGIC[@]}" -o "$BUILD/test_debug_mode" || exit 1
-run_case "steering / start / stop" ./"$BUILD/test_debug_mode"
+run_case "steering / start / straight pass" ./"$BUILD/test_debug_mode"
 
 $CC "${CFLAGS[@]}" "${INC[@]}" test_run_timer.c "$SRC/run_timer.c" -o "$BUILD/test_run_timer" || exit 1
 run_case "run timer" ./"$BUILD/test_run_timer"

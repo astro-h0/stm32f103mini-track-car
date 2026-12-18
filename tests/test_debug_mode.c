@@ -1,16 +1,18 @@
 /**
  * @file    test_debug_mode.c
- * @brief   单圈模式回归：K1 起步、双探头转向、丢线直行、返回起点十字停车。
+ * @brief   初级地图 OLED 分支回归：K1 起步下坡、双探头转向、丢线直行、
+ *          十字去抖后按路线表直行通过（p1）。
  *
  * 覆盖：
  *   1) 上电 INIT 自检：蜂鸣器常响（上电提示音）、电机不转（PWM=0）；
- *   2) INIT_MS 到点后进入 ST_ARM 等 K1，按下消抖后进入 ST_RUN_FWD，
- *      蜂鸣器停，两轮 = SPEED_DEBUG；
- *   3) 转向只看左右探头：左黑（0x01/0x03）左转、右黑（0x04/0x06）右转；
+ *   2) INIT_MS 到点后进入 ST_ARM 等 K1，按下消抖后进入 ST_DOWNHILL，
+ *      蜂鸣器停，两轮 = DESCENT_PWM；
+ *   3) 离开起点 T 标并连续非全黑 CROSS_REARM_MS 后进入 ST_TRACK 并武装；
+ *   4) 转向只看左右探头：左黑（0x01/0x03）左转、右黑（0x04/0x06）右转；
  *      全白/居中/左右同时黑（0x05）/十字（0x07）一律直行；
- *   4) 离开起点连续非全黑 CROSS_REARM_MS 后武装；再次三路全黑立即刹停，
- *      进入 ST_STOP，BRAKE_HOLD_MS 后进入 ST_DONE 且圈数保持 1；
- *   5) 丢线 3 秒：继续直行，不报故障。
+ *   5) 十字去抖 CROSS_DEBOUNCE_MS 后计一次 p1（STRAIGHT）-> ST_GO_STRAIGHT，
+ *      保持 STRAIGHT_HOLD_MS 后回 ST_TRACK；
+ *   6) 丢线 3 秒：继续直行，不报故障。
  */
 #include <stdio.h>
 
@@ -84,7 +86,7 @@ static int pwm_r(void)
 
 int main(void)
 {
-    printf("单圈模式: K1 起步, 基础速度 %u(千分比), 左黑左转/右黑右转, 十字刹停\n",
+    printf("初级地图 OLED 分支: K1 下坡起步, 基础速度 %u, 左黑左转/右黑右转, 十字计数直行\n",
            (unsigned)SPEED_DEBUG);
 
     /* ---- 1) 上电自检：蜂鸣器响、电机不转 ---- */
@@ -104,11 +106,20 @@ int main(void)
     feed(0x02u, ((KEY_DEBOUNCE_MS + CONTROL_PERIOD_MS - 1u) / CONTROL_PERIOD_MS)
                 * CONTROL_PERIOD_MS + CONTROL_PERIOD_MS);
     stub_set_key(0);
-    CHECK(app_state() == ST_RUN_FWD);
+    CHECK(app_state() == ST_DOWNHILL);
     CHECK(stub_beep() == 0);                 /* 起跑关提示音 */
+    feed(0x07u, CONTROL_PERIOD_MS);          /* 下坡首拍输出（起点仍全黑） */
+    CHECK(stub_pwm(0) == duty_of(DESCENT_PWM));
+    CHECK(stub_pwm(1) == duty_of(DESCENT_PWM));
+    CHECK(app_fwd_laps() == 0);              /* 开局圈数为 0 */
+    CHECK(app_cross_count() == 0);           /* 起点 T 标不计十字 */
+
+    /* 离开起点 T 标并连续非全黑 CROSS_REARM_MS -> 下一拍起普通循迹并武装。 */
+    feed(0x02u, CROSS_REARM_MS + 2u * CONTROL_PERIOD_MS);
+    CHECK(app_state() == ST_TRACK);
+    CHECK(app_cross_count() == 0);
     CHECK(stub_pwm(0) == straight());
     CHECK(stub_pwm(1) == straight());
-    CHECK(app_fwd_laps() == 0);              /* 开局圈数为 0 */
 
     /* ---- 3a) 直行组：居中 / 全白 / 左右同时黑 / 十字，一律两轮同速 ---- */
     feed(0x02u, CONTROL_PERIOD_MS);
@@ -149,31 +160,31 @@ int main(void)
 
     /* ---- 3d) 丢线（全白）：直行找线，持续 3 秒也不停车、不报故障 ---- */
     feed(0x00u, 3000u);
-    CHECK(app_state() == ST_RUN_FWD);
+    CHECK(app_state() == ST_TRACK);
     CHECK(app_fault_code() == 0);
     CHECK(pwm_l() == duty_of(SPEED_DEBUG));
     CHECK(pwm_r() == duty_of(SPEED_DEBUG));
 
-    /* ---- 4) 返回起点十字：立即刹停 + 计圈，保持制动后 ST_DONE ---- */
-    feed(0x02u, CROSS_REARM_MS + CONTROL_PERIOD_MS);  /* 离开起点并武装 */
-    CHECK(app_fwd_laps() == 0);
-    feed(0x07u, CONTROL_PERIOD_MS);           /* 压上起点十字当拍 */
-    CHECK(app_fwd_laps() == 1);
-    CHECK(app_state() == ST_STOP);
-    CHECK(stub_braked(0) && stub_braked(1));
+    /* ---- 4) 十字去抖 + 查表：第 1 个十字须连续全黑 CROSS_DEBOUNCE_MS 才确认 ---- */
+    feed(0x07u, CROSS_DEBOUNCE_MS - CONTROL_PERIOD_MS);   /* 时间不够 -> 不算 */
+    CHECK(app_state() == ST_TRACK);
+    CHECK(app_cross_count() == 0u);
 
-    feed(0x07u, BRAKE_HOLD_MS + CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_DONE);
-    CHECK(app_fwd_laps() == 1);               /* 之后不再重复计圈 */
-    CHECK(stub_braked(0) && stub_braked(1));
+    feed(0x02u, CONTROL_PERIOD_MS);           /* 回到白地：去抖重新计时 */
+    feed(0x07u, CROSS_DEBOUNCE_MS - CONTROL_PERIOD_MS);
+    CHECK(app_cross_count() == 0u);
 
-    /* ---- 5) 单圈停车后按键无效、显示冻结，丢线也不再重新跑 ---- */
-    stub_set_key(1);
-    feed(0x00u, 1000u);
-    stub_set_key(0);
-    CHECK(app_state() == ST_DONE);
-    CHECK(app_fwd_laps() == 1);
-    CHECK(app_fault_code() == 0);
+    feed(0x02u, CONTROL_PERIOD_MS);
+    feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);   /* 连续全黑满时长 -> 确认 p1 */
+    CHECK(app_cross_count() == 1u);
+    CHECK(app_state() == ST_GO_STRAIGHT);     /* 路线表 p1 = 直行通过 */
+
+    /* 直行保持 STRAIGHT_HOLD_MS 后恢复普通循迹，重新武装后可计下一个十字。 */
+    feed(0x02u, STRAIGHT_HOLD_MS);
+    CHECK(app_state() == ST_TRACK);
+    CHECK(pwm_l() == straight());
+    CHECK(pwm_r() == straight());
+    CHECK(app_cross_count() == 1u);
 
     if (g_fail) {
         printf("DEBUG MODE TEST FAILED: %d\n", g_fail);
