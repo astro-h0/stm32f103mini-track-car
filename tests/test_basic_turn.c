@@ -195,19 +195,22 @@ static void test_full_route(void)
     pass_straight(9u);
     pass_straight(10u);
 
-    /* p11 = ROUTE_CLIMB：进入上坡（ST_CLIMB），离开 p11 全黑并武装后才识别 T 标。 */
+    /* p11 = ROUTE_CLIMB：进入上坡（ST_CLIMB），不再看探头，定时直行满 CLIMB_RUN_MS 停车。 */
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == 11u);
     CHECK(app_state() == ST_CLIMB);
     CHECK(app_fwd_laps() == 0u);
     CHECK(run_timer_is_running() == 1u);
 
-    /* 驶离 p11 并连续非全黑 CLIMB_ARM_MS 武装，再压上坡顶 T 标 -> 第一拍全黑立即停表抱闸。 */
-    feed(0x02u, CLIMB_ARM_MS + CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_CLIMB);
+    /* 确认 p11 当拍即开始计时；满 CLIMB_RUN_MS 前 1 拍仍直行，满时当拍停表抱闸。 */
     {
-        uint32_t t_stop = millis() + CONTROL_PERIOD_MS;
-        feed(0x07u, CONTROL_PERIOD_MS);
+        uint32_t t_stop = millis() + CLIMB_RUN_MS;
+        feed(0x02u, CLIMB_RUN_MS - CONTROL_PERIOD_MS);
+        CHECK(app_state() == ST_CLIMB);
+        CHECK(app_fwd_laps() == 0u);
+        CHECK(pwm_l() == duty_of(CLIMB_PWM));
+        CHECK(pwm_r() == duty_of(CLIMB_PWM));
+        feed(0x02u, CONTROL_PERIOD_MS);
         CHECK(app_state() == ST_STOP);
         CHECK(app_fwd_laps() == 1u);
         CHECK(app_fault_code() == 0u);

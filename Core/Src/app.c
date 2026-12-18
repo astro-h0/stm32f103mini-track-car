@@ -13,8 +13,8 @@
  *          ROUTE_STRAIGHT -> ST_GO_STRAIGHT：两轮同速直行 STRAIGHT_HOLD_MS；
  *          ROUTE_LEFT/RIGHT -> ST_TURN_LEFT/RIGHT：原地差速转 TURN90_MS 后
  *              慢速找线（中线压黑即回循迹，线偏到对侧则反向回正，超时报故障 2）；
- *          ROUTE_CLIMB -> ST_CLIMB：驶离 p11 后武装，上坡弱修正循迹，
- *              压上坡顶 T 标（三路全黑）当拍立即停表、抱闸并进入 ST_STOP；
+ *          ROUTE_CLIMB -> ST_CLIMB：不再使用循迹探头，两轮同速 CLIMB_PWM 直线冲坡，
+ *              从确认 p11 起满 CLIMB_RUN_MS 后当拍停表、抱闸并进入 ST_STOP；
  *          ROUTE_STOP/default -> 安全停车；
  *      每次路口处理完都重新武装，避免同一个十字重复计数；
  *   5. ST_STOP：当拍抱闸并停表，保持 BRAKE_HOLD_MS 后进入 ST_DONE；
@@ -326,72 +326,19 @@ static void turn_step(uint32_t now, uint8_t mask, uint8_t left)
     }
 }
 
-/** 上坡弱修正：两轮以 CLIMB_PWM 为基准，哪侧压黑只把该侧内轮降速（不反转），
- *  防坡面左右摆头；中间居中 / 全黑 / 全白都保持两轮同速直上。 */
-static void steer_climb(uint8_t mask, int16_t *pl, int16_t *pr)
-{
-    int16_t l = (int16_t)CLIMB_PWM;
-    int16_t r = (int16_t)CLIMB_PWM;
-    uint8_t blk_l = (uint8_t)(mask & (1u << IR_L));
-    uint8_t blk_r = (uint8_t)(mask & (1u << IR_R));
-
-    if (blk_l && !blk_r) {
-        l = (mask & (1u << IR_C)) ? (int16_t)CLIMB_STEER_SLOW : (int16_t)CLIMB_STEER_HARD;
-    } else if (blk_r && !blk_l) {
-        r = (mask & (1u << IR_C)) ? (int16_t)CLIMB_STEER_SLOW : (int16_t)CLIMB_STEER_HARD;
-    }
-
-    *pl = l;
-    *pr = r;
-}
-
-/** 上坡循迹一拍：全白按居中直行。 */
-static void climb_run(uint8_t mask)
-{
-    int16_t l;
-    int16_t r;
-    if (mask == 0u) {
-        mask = (uint8_t)(1u << IR_C);
-    }
-    steer_climb(mask, &l, &r);
-    out_pwm(l, r);
-}
-
 /**
- * 上坡一拍（ST_CLIMB）：
- *   1) 刚过 p11 时先不武装：仍压着 p11 全黑区不清零武装计时，离开后连续非全黑
- *      CLIMB_ARM_MS 才允许识别终点，避免把 p11 十字误当 T 标停车；
- *   2) 武装后压上坡顶 T 标（三路全黑）当拍立即停表、短路抱闸并进入 ST_STOP
- *      （不再做去抖延时，第一次读到全黑就抱死，当拍也不再输出 CLIMB_PWM）；
- *   3) 其余时刻按上坡弱修正循迹。
+ * 上坡一拍（ST_CLIMB）：完全忽略循迹探头，两轮同速 CLIMB_PWM 直行；
+ * 从确认 p11 进入本状态起满 CLIMB_RUN_MS，当拍停表、短路抱闸并进入 ST_STOP
+ * （随后 ST_DONE 保持制动/坡道驻车、冻结时间）。
  */
-static void climb_step(uint32_t now, uint8_t mask)
+static void climb_step(uint32_t now)
 {
-    uint8_t raw = (mask == (uint8_t)IR_CROSS_MASK) ? 1u : 0u;
-
-    if (!s_finish_armed) {
-        if (raw) {
-            s_clear_started = 0u;
-        } else if (!s_clear_started) {
-            s_clear_started = 1u;
-            s_clear_t0 = now;
-        } else if ((uint32_t)(now - s_clear_t0) >= CLIMB_ARM_MS) {
-            s_finish_armed  = 1u;
-            s_clear_started = 0u;
-            s_cross_started = 0u;
-        }
-        climb_run(mask);
-        return;
-    }
-
-    if (raw) {
-        s_finish_armed  = 0u;
-        s_cross_started = 0u;
+    if ((uint32_t)(now - s_enter) >= CLIMB_RUN_MS) {
         s_fwd_cnt++;
         start_stop(now);
         return;
     }
-    climb_run(mask);
+    out_pwm((int16_t)CLIMB_PWM, (int16_t)CLIMB_PWM);
 }
 
 /** 十字处直行通过一拍：同速直行直到 STRAIGHT_HOLD_MS 后回到普通循迹。 */
@@ -551,7 +498,7 @@ static void step(uint32_t now)
 
     case ST_CLIMB:
         led_set(1);
-        climb_step(now, mask);
+        climb_step(now);
         break;
 
     case ST_STOP:

@@ -1,7 +1,7 @@
 /**
  * @file    test_basic_climb.c
- * @brief   初级地图上坡分支联调：p11 后进入上坡、p11 全黑不误停、T 标武装时序、
- *          上坡弱修正输出、T 标去抖停表抱闸、ST_DONE 冻结时间与制动保持。
+ * @brief   初级地图上坡分支联调：p11 后进入定时直行（完全忽略循迹探头），
+ *          满 CLIMB_RUN_MS 当拍停表抱闸、ST_DONE 冻结时间与制动保持。
  */
 #include <stdio.h>
 #include <string.h>
@@ -146,7 +146,7 @@ static void pass_left_turn(uint8_t expect_p)
     CHECK(app_cross_count() == expect_p);
 }
 
-/* 走完整条平路线到 p11 确认 ROUTE_CLIMB，返回起步时刻用于核对计时冻结。 */
+/* 走完整条平路线到 p11 确认 ROUTE_CLIMB（确认当拍即 s_enter），返回起步时刻。 */
 static uint32_t run_to_p11_climb(void)
 {
     uint32_t start_ms = begin_track();
@@ -162,150 +162,80 @@ static uint32_t run_to_p11_climb(void)
     pass_straight(9u);
     pass_straight(10u);
 
+    /* CROSS_DEBOUNCE_MS + 1 拍：确认十字恰好落在最后一拍，返回时刚进 ST_CLIMB 尚未输出。 */
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == 11u);
     CHECK(app_state() == ST_CLIMB);
+    CHECK(app_fwd_laps() == 0u);
     return start_ms;
 }
 
-static void test_climb_entry_and_arm(void)
+static void test_climb_timed_straight_ignores_sensors(void)
 {
-    uint8_t fb_p10[FB_SIZE];
-    uint8_t fb_p11[FB_SIZE];
     uint32_t start_ms;
-
-    printf("basic climb: p11 -> CLIMB, p11 black does not stop, T armed only after leaving\n");
-
-    /* 先跑到 p10 末尾，快照 OLED 后确认 p11。 */
-    start_ms = begin_track();
-    pass_straight(1u);
-    pass_straight(2u);
-    pass_left_turn(3u);
-    pass_straight(4u);
-    pass_straight(5u);
-    pass_left_turn(6u);
-    pass_straight(7u);
-    pass_straight(8u);
-    pass_straight(9u);
-    pass_straight(10u);
-    memcpy(fb_p10, stub_oled_fb(), sizeof(fb_p10));
-
-    feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
-    CHECK(app_cross_count() == 11u);
-    CHECK(app_state() == ST_CLIMB);
-    CHECK(app_fwd_laps() == 0u);             /* 到 T 标才计完成圈数 */
-    CHECK(app_fault_code() == 0u);
-    CHECK(run_timer_is_running() == 1u);
-    memcpy(fb_p11, stub_oled_fb(), sizeof(fb_p11));
-    CHECK(status_differs(fb_p10, fb_p11));   /* 状态条 GO/TRACK -> CLIMB */
-
-    /* 仍压在 p11 全黑上 300ms：绝不能当终点 T 标停车，按 CLIMB_PWM 同速通过。 */
-    feed(0x07u, 300u);
-    CHECK(app_state() == ST_CLIMB);
-    CHECK(app_fwd_laps() == 0u);
-    CHECK(run_timer_is_running() == 1u);
-    CHECK(pwm_l() == duty_of(CLIMB_PWM));
-    CHECK(pwm_r() == duty_of(CLIMB_PWM));
-
-    /* 离开 p11 不久（不足 CLIMB_ARM_MS）又压到黑：未武装，也不得停车。 */
-    feed(0x02u, CLIMB_ARM_MS - CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_CLIMB);
-    feed(0x07u, 100u);
-    CHECK(app_state() == ST_CLIMB);
-    CHECK(app_fwd_laps() == 0u);
-    CHECK(run_timer_is_running() == 1u);
-
-    /* 连续非全黑满 CLIMB_ARM_MS 后才武装，之后 T 标才会触发停车。 */
-    feed(0x02u, CLIMB_ARM_MS + CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_CLIMB);
-
-    /* 武装后第一次读到三路全黑（压上 T 标）当拍立即停表、抱闸，不去抖延时。 */
-    {
-        uint32_t t_stop = millis() + CONTROL_PERIOD_MS;
-        feed(0x07u, CONTROL_PERIOD_MS);
-        CHECK(app_state() == ST_STOP);
-        CHECK(app_fwd_laps() == 1u);
-        CHECK(app_fault_code() == 0u);
-        CHECK(run_timer_is_running() == 0u);
-        CHECK(stub_braked(0) && stub_braked(1));
-        CHECK(run_timer_elapsed_ms(millis()) == t_stop - start_ms);
-    }
-}
-
-static void test_climb_steering(void)
-{
-    uint32_t start_ms = run_to_p11_climb();
-
-    printf("basic climb: weak differential steering at CLIMB_PWM\n");
-
-    /* 驶离 p11 并武装。 */
-    feed(0x02u, CLIMB_ARM_MS + CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_CLIMB);
-
-    /* 居中：两轮同速主速度。 */
-    feed(0x02u, CONTROL_PERIOD_MS);
-    CHECK(pwm_l() == duty_of(CLIMB_PWM));
-    CHECK(pwm_r() == duty_of(CLIMB_PWM));
-
-    /* 全白：直上，不乱转。 */
-    feed(0x00u, CONTROL_PERIOD_MS);
-    CHECK(pwm_l() == duty_of(CLIMB_PWM));
-    CHECK(pwm_r() == duty_of(CLIMB_PWM));
-
-    /* 0x03（左+中）：左轮降速到 CLIMB_STEER_SLOW，右轮保持主速度，不反转。 */
-    feed(0x03u, CONTROL_PERIOD_MS);
-    CHECK(pwm_l() == duty_of(CLIMB_STEER_SLOW));
-    CHECK(pwm_r() == duty_of(CLIMB_PWM));
-    CHECK(!stub_reversed(PWM_L_CH));
-    CHECK(!stub_reversed(PWM_R_CH));
-
-    /* 0x01（只剩左）：左轮降到 CLIMB_STEER_HARD，仍正转不反打，右轮主速度。 */
-    feed(0x01u, CONTROL_PERIOD_MS);
-    CHECK(pwm_l() == duty_of(CLIMB_STEER_HARD));
-    CHECK(pwm_r() == duty_of(CLIMB_PWM));
-    CHECK(!stub_reversed(PWM_L_CH));
-
-    /* 右侧对称。 */
-    feed(0x06u, CONTROL_PERIOD_MS);
-    CHECK(pwm_l() == duty_of(CLIMB_PWM));
-    CHECK(pwm_r() == duty_of(CLIMB_STEER_SLOW));
-
-    feed(0x04u, CONTROL_PERIOD_MS);
-    CHECK(pwm_l() == duty_of(CLIMB_PWM));
-    CHECK(pwm_r() == duty_of(CLIMB_STEER_HARD));
-    CHECK(!stub_reversed(PWM_R_CH));
-
-    CHECK(app_state() == ST_CLIMB);
-    CHECK(run_timer_is_running() == 1u);
-    CHECK(run_timer_elapsed_ms(millis()) == millis() - start_ms);
-}
-
-static void test_climb_stop_and_hold(void)
-{
-    uint32_t start_ms = run_to_p11_climb();
+    uint32_t t_enter;
+    uint32_t t_stop;
     uint32_t frozen;
 
-    printf("basic climb: T mark stop -> brake -> DONE hold and frozen time\n");
+    printf("basic climb: p11 -> timed straight CLIMB_PWM (%u ms), sensors ignored\n",
+           (unsigned)CLIMB_RUN_MS);
 
-    feed(0x02u, CLIMB_ARM_MS + CONTROL_PERIOD_MS);   /* 武装 */
-    CHECK(app_state() == ST_CLIMB);
+    start_ms = run_to_p11_climb();
+    t_enter = millis();
+    t_stop = t_enter + CLIMB_RUN_MS;
+    CHECK(app_fault_code() == 0u);
+    CHECK(run_timer_is_running() == 1u);
 
-    /* 压上 T 标：第一拍全黑立即停表抱闸（无去抖延时）。 */
+    /* 冲坡全程故意喂各种探头状态（全黑/左+中/左/全白/右/中/右+中），
+     * 都不应触发停车、也不做任何差速：两轮恒为 CLIMB_PWM。 */
     {
-        uint32_t t_stop = millis() + CONTROL_PERIOD_MS;
-        feed(0x07u, CONTROL_PERIOD_MS);
-        CHECK(app_state() == ST_STOP);
-        CHECK(app_fwd_laps() == 1u);
-        CHECK(app_cross_count() == 11u);
-        CHECK(app_fault_code() == 0u);
-        CHECK(run_timer_is_running() == 0u);
-        CHECK(stub_braked(0) && stub_braked(1));
-        CHECK(stub_reversed(0) == 0 && stub_reversed(1) == 0);
-        frozen = run_timer_elapsed_ms(millis());
-        CHECK(frozen == t_stop - start_ms);
+        struct {
+            uint8_t mask;
+            uint32_t ms;
+        } seq[] = {
+            { 0x07u, 100u },   /* 仍在 p11 全黑区也不停 */
+            { 0x06u, 100u },   /* 左+中压黑也不停 */
+            { 0x04u, 100u },   /* 只有左压黑也不停 */
+            { 0x00u, 300u },   /* 全白（上坡板丢线）继续直行 */
+            { 0x02u, 300u },
+            { 0x01u, 100u },
+            { 0x03u, 100u },
+        };
+        unsigned i;
+        uint32_t used = 0u;
+
+        for (i = 0u; i < (unsigned)(sizeof(seq) / sizeof(seq[0])); i++) {
+            feed(seq[i].mask, seq[i].ms);
+            used += seq[i].ms;
+            CHECK(app_state() == ST_CLIMB);
+            CHECK(app_fwd_laps() == 0u);
+            CHECK(pwm_l() == duty_of(CLIMB_PWM));
+            CHECK(pwm_r() == duty_of(CLIMB_PWM));
+            CHECK(!stub_reversed(PWM_L_CH) && !stub_reversed(PWM_R_CH));
+        }
+
+        /* 剩余时间继续任意探头状态，直到满 3s 前 1 拍仍是直行。 */
+        feed(0x07u, CLIMB_RUN_MS - CONTROL_PERIOD_MS - used);
+        CHECK(app_state() == ST_CLIMB);
+        CHECK(app_fwd_laps() == 0u);
+        CHECK(run_timer_is_running() == 1u);
+        CHECK(pwm_l() == duty_of(CLIMB_PWM));
+        CHECK(pwm_r() == duty_of(CLIMB_PWM));
     }
 
-    /* 抱闸保持 BRAKE_HOLD_MS：期间持续短路制动、时间不涨。 */
+    /* 满 CLIMB_RUN_MS 当拍停表、短路抱闸、圈数置 1（不受探头影响）。 */
+    feed(0x04u, CONTROL_PERIOD_MS);
+    CHECK(app_state() == ST_STOP);
+    CHECK(app_fwd_laps() == 1u);
+    CHECK(app_cross_count() == 11u);
+    CHECK(app_fault_code() == 0u);
+    CHECK(run_timer_is_running() == 0u);
+    CHECK(stub_braked(0) && stub_braked(1));
+    CHECK(stub_reversed(0) == 0 && stub_reversed(1) == 0);
+    frozen = run_timer_elapsed_ms(millis());
+    CHECK(frozen == t_stop - start_ms);
+
+    /* 抱闸保持 BRAKE_HOLD_MS：持续短路制动、时间不涨。 */
     feed(0x02u, BRAKE_HOLD_MS / 2u);
     CHECK(app_state() == ST_STOP);
     CHECK(stub_braked(0) && stub_braked(1));
@@ -321,7 +251,7 @@ static void test_climb_stop_and_hold(void)
     CHECK(stub_braked(0) && stub_braked(1));
 #endif
 
-    /* ST_DONE 保持：传感器任意抖动、持续 500ms 也保持停稳与原时间。 */
+    /* ST_DONE 保持：任意探头抖动、持续 500ms 都停稳且时间冻结。 */
     feed(0x07u, 200u);
     CHECK(app_state() == ST_DONE);
     feed(0x04u, 150u);
@@ -341,11 +271,46 @@ static void test_climb_stop_and_hold(void)
 #endif
 }
 
+static void test_climb_oled_status(void)
+{
+    uint8_t fb_p10[FB_SIZE];
+    uint8_t fb_p11[FB_SIZE];
+    uint32_t start_ms = begin_track();
+
+    printf("basic climb: OLED progress/status show CLIMB at p11, STOP after timed stop\n");
+
+    pass_straight(1u);
+    pass_straight(2u);
+    pass_left_turn(3u);
+    pass_straight(4u);
+    pass_straight(5u);
+    pass_left_turn(6u);
+    pass_straight(7u);
+    pass_straight(8u);
+    pass_straight(9u);
+    pass_straight(10u);
+    memcpy(fb_p10, stub_oled_fb(), sizeof(fb_p10));
+
+    feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
+    CHECK(app_state() == ST_CLIMB);
+    memcpy(fb_p11, stub_oled_fb(), sizeof(fb_p11));
+    CHECK(status_differs(fb_p10, fb_p11));    /* 状态条 TRACK -> CLIMB */
+
+    feed(0x00u, CLIMB_RUN_MS);
+    CHECK(app_state() == ST_STOP);
+    CHECK(run_timer_is_running() == 0u);
+    CHECK(run_timer_elapsed_ms(millis()) == millis() - start_ms);
+    {
+        uint8_t fb_stop[FB_SIZE];
+        memcpy(fb_stop, stub_oled_fb(), sizeof(fb_stop));
+        CHECK(status_differs(fb_p11, fb_stop));  /* 状态条 CLIMB -> STOP */
+    }
+}
+
 int main(void)
 {
-    test_climb_entry_and_arm();
-    test_climb_steering();
-    test_climb_stop_and_hold();
+    test_climb_timed_straight_ignores_sensors();
+    test_climb_oled_status();
     printf("test_basic_climb: %s (%d checks, %d failures)\n",
            s_fails ? "FAIL" : "PASS", s_checks, s_fails);
     return s_fails ? 1 : 0;
