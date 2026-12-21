@@ -438,6 +438,7 @@ static const char *route_cmd_text(route_cmd_t cmd)
     case ROUTE_STRAIGHT: return "STRAIGHT";
     case ROUTE_LEFT:     return "LEFT";
     case ROUTE_RIGHT:    return "RIGHT";
+    case ROUTE_LEFT_SLOW: return "LEFT-SLOW";
     case ROUTE_CLIMB:    return "CLIMB";
     case ROUTE_STOP:
     default:             return "STOP";

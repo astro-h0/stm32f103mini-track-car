@@ -528,6 +528,13 @@ static void test_progress(void)
     CHECK(bb.y0 == 24 && bb.y1 == 30);
     CHECK(bb.x0 == 1 && bb.x1 == 1 + 9 * 6 - 2);
 
+    display_show_progress(4u, ROUTE_LEFT_SLOW);  /* "P=04 LEFT-SLOW" */
+    snapshot(b);
+    CHECK(memcmp(a, b, FB_SIZE) != 0);
+    bb = fb_bbox(b, 24, 40);
+    CHECK(bb.y0 == 24 && bb.y1 == 30);
+    CHECK(bb.x1 == 1 + 14 * 6 - 2);              /* 14 字符：x=1..83 */
+
     display_show_progress(11u, ROUTE_CLIMB);     /* "P=11 CLIMB" */
     snapshot(a);
     CHECK(memcmp(a, b, FB_SIZE) != 0);

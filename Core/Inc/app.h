@@ -17,10 +17,11 @@ typedef enum {
     ST_ARM,           /* 停在 P3 坡道顶，等 K1（PA0）按下后起步并同时计时 */
     ST_DOWNHILL,      /* 低速下坡：离开起点 T 标并稳定非全黑后转普通循迹 */
     ST_TRACK,         /* 普通循迹中，检测并统计十字 */
+    ST_TRACK_SLOW,    /* 复杂曲线低速闭环循迹中，同样检测并统计十字 */
     ST_GO_STRAIGHT,   /* 十字处直行通过：固定同速保持 STRAIGHT_HOLD_MS */
     ST_TURN_LEFT,     /* 十字处原地左转 90° + 慢速找线 */
     ST_TURN_RIGHT,    /* 十字处原地右转 90° + 慢速找线 */
-    ST_CLIMB,         /* 上坡：离开 p11 全黑区后武装，识别坡顶 T 标后停车 */
+    ST_CLIMB,         /* 上坡：忽略探头定时直行，满 CLIMB_RUN_MS 后停车 */
     ST_STOP,          /* 停车：立即抱闸、停表，保持 BRAKE_HOLD_MS */
     ST_DONE,          /* 已停稳：保持制动（或坡道驻车 PWM），OLED 显示冻结时间 */
     ST_FAULT          /* 故障：滑行，LED 按故障码闪烁（1=低压，2=转弯找不到线） */

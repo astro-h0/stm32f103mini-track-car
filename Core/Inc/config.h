@@ -150,7 +150,7 @@
  *   转不够 90°（转完中线在车左侧/找不到线）-> 每次 +20~30ms；
  *   转过头（转完线跑到车右侧、回正才找到）-> 每次 -20~30ms；
  *   原地转不动/打滑 -> 同时提高 OUTER 与 INNER 的绝对值。 */
-#define TURN90_MS              440u
+#define TURN90_MS              500u
 #define TURN90_OUTER_PWM       800     /* 转弯外轮（正转） */
 #define TURN90_INNER_PWM       (-700)  /* 转弯内轮（负值 = 反转） */
 
@@ -186,5 +186,50 @@
 #ifndef CLIMB_HOLD_PWM
 #define CLIMB_HOLD_PWM         0
 #endif
+
+/* 复杂段调试：三路全黑时立即抱闸停在原地并显示 ALLBLK，方便现场观察；
+ * 1 = 停住锁存（当前调试用）；0 = 恢复按 p5 十字检测并左转。 */
+#ifndef B2_DEBUG_STOP_ON_BLACK
+#define B2_DEBUG_STOP_ON_BLACK 1
+#endif
+
+/* 复杂段屏蔽第一次三路全黑：第一次全黑当作误检忽略，不计十字、不刹车，
+ * 并在接下来的 B2_ALLBLACK_IGNORE_MS 内冻结探头状态为全黑前的上一帧，
+ * 始终沿用该状态继续转向（例如原本左转就一直左转）；
+ * 窗口结束或之后再出现三路全黑才进入正常/调试处理。 */
+#ifndef B2_IGNORE_FIRST_ALLBLACK
+#define B2_IGNORE_FIRST_ALLBLACK 1
+#endif
+#ifndef B2_ALLBLACK_IGNORE_MS
+#define B2_ALLBLACK_IGNORE_MS   300u /* 第一次三路全黑屏蔽时长（ms） */
+#endif
+#ifndef B2_ALLBLACK_STRAIGHT_MS
+#define B2_ALLBLACK_STRAIGHT_MS 500u /* 第一次屏蔽结束后强制直行时长（ms） */
+#endif
+#ifndef B2_SECOND_ALLBLACK_STRAIGHT_MS
+#define B2_SECOND_ALLBLACK_STRAIGHT_MS 1000u /* 第二次识别到三路全黑时强制直行时长（ms） */
+#endif
+
+/* 直接通电测试复杂曲线慢速段：
+ * 1 = INIT 自检结束后不等待 K1、不走下坡/普通循迹，直接进入 ST_TRACK_SLOW；
+ * 已视为经过 p4（十字序号=4），复杂段尽头遇到下一个黑十字仍按 p5(LEFT) 执行。
+ * 0 = 保持原来的 K1 启动、下坡、路线完整流程。 */
+#ifndef B2_DIRECT_START_SLOW
+#define B2_DIRECT_START_SLOW   1
+#endif
+
+/* ===================== 18. 复杂地图：p4 后复杂曲线慢速闭环循迹 ===================== */
+/* p4 指令 ROUTE_LEFT_SLOW：左转找线后进入 ST_TRACK_SLOW，用三路红外闭环循迹
+ * （与普通循迹同一套规则：哪侧压黑往哪侧修正，全白按居中直行），直到 p5 黑十字
+ * 触发路线表指令，出复杂段后恢复普通循迹速度。
+ * 标定：弯道冲出/转不过来 -> 适当调低 SPEED_COMPLEX 或加大差速；
+ *       弯道中间停住 -> 调高 SPEED_COMPLEX。 */
+#define SPEED_COMPLEX           680u   /* 复杂曲线段缓慢直行速度（千分比） */
+#define SPEED_COMPLEX_SLOW      420    /* 保留参数：当前两路压黑改为原地转，不再使用 */
+#define SPEED_COMPLEX_FAST      700u   /* 保留参数：当前两路压黑改为原地转，不再使用 */
+#define SPEED_COMPLEX_PIVOT_OUT 700u   /* 左中/中右压黑原地慢转：外轮正转（高于电机启动死区） */
+#define SPEED_COMPLEX_PIVOT_IN  (-700) /* 原地慢转内轮反转，低速等到只剩中间压黑 */
+#define SPEED_COMPLEX_HARD_SLOW (-700) /* 仅外侧一路压黑：同样慢速原地内轮反转 */
+#define SPEED_COMPLEX_HARD_FAST 700u   /* 仅外侧一路压黑：同样慢速外轮 */
 
 #endif /* CONFIG_H */

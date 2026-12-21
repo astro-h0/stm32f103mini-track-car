@@ -6,7 +6,7 @@ set -u
 cd "$(dirname "$0")" || exit 1
 
 CC="${CC:-gcc}"
-CFLAGS=(-std=c99 -Wall -Wextra -Werror -O1)
+CFLAGS=(-std=c99 -Wall -Wextra -Werror -O1 -DB2_DIRECT_START_SLOW=0 -DB2_DEBUG_STOP_ON_BLACK=0 -DB2_IGNORE_FIRST_ALLBLACK=0)
 INC=(-I../Core/Inc)
 SRC=../Core/Src
 BUILD=build

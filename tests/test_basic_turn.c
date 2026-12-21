@@ -1,7 +1,8 @@
 /**
  * @file    test_basic_turn.c
- * @brief   初级地图转弯分支联调：整条 11 路口路线（p3/p6 左转 90° + 找线）、
- *          过冲回正、找线超时故障 2、p11 坡道前占位停车冻结时间。
+ * @brief   复杂地图转弯联调：整条 8 路口路线（p3/p4/p5 左转 90° + 找线）、
+ *          p4 后复杂曲线低速闭环循迹与 p5 出弯恢复普通速度、
+ *          过冲回正、找线超时故障 2、p8 上坡定时直行停车。
  */
 #include <stdio.h>
 #include <string.h>
@@ -132,10 +133,11 @@ static void pass_straight(uint8_t expect_p)
     CHECK(app_cross_count() == expect_p);
 }
 
-/* 左转 90°：确认 -> 原地差速旋转 TURN90_MS -> 中线压黑找回 -> 回普通循迹 -> 武装。
+/* 左转 90°：确认 -> 原地差速旋转 TURN90_MS -> 中线压黑找回 -> 回普通循迹
+ * （slow_after=1 时进入 ST_TRACK_SLOW 慢速闭环循迹）-> 武装。
  * 注意：本车 TURN_MIRROR=1（循迹链路左右整体镜像），物理左转对应
  *      out_pwm(outer, inner) -> 左轮正转、右轮反转；测试按实车物理方向断言。 */
-static void pass_left_turn(uint8_t expect_p)
+static void pass_left_turn(uint8_t expect_p, uint8_t slow_after)
 {
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == expect_p);
@@ -157,15 +159,73 @@ static void pass_left_turn(uint8_t expect_p)
     CHECK(!stub_reversed(PWM_L_CH));
     CHECK(stub_reversed(PWM_R_CH));
 
-    /* 中间探头压黑：找到新方向中线，回普通循迹，不重复计十字。 */
+    /* 中间探头压黑：找到新方向中线，按指令回普通/慢速闭环循迹，不重复计十字。 */
     feed(0x02u, CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_TRACK);
+    CHECK(app_state() == (slow_after ? ST_TRACK_SLOW : ST_TRACK));
     CHECK(app_cross_count() == expect_p);
-    CHECK(pwm_l() == duty_of(SPEED_DEBUG));
-    CHECK(pwm_r() == duty_of(SPEED_DEBUG));
+    CHECK(pwm_l() == duty_of(slow_after ? SPEED_COMPLEX : SPEED_DEBUG));
+    CHECK(pwm_r() == duty_of(slow_after ? SPEED_COMPLEX : SPEED_DEBUG));
 
     arm_after_clear();
     CHECK(app_cross_count() == expect_p);
+}
+
+static void test_slow_closed_loop_and_exit(void)
+{
+    printf("complex flex: p4 -> slow closed-loop tracking -> p5 exits to normal speed\n");
+
+    begin_track();
+    pass_straight(1u);
+    pass_straight(2u);
+    pass_left_turn(3u, 0u);      /* p3 普通左转，仍为普通速度 */
+    CHECK(app_state() == ST_TRACK);
+    pass_left_turn(4u, 1u);      /* p4 左转后进入慢速闭环循迹 */
+    CHECK(app_state() == ST_TRACK_SLOW);
+
+    /* 慢速直行/两档闭环差速全部用 SPEED_COMPLEX_* 参数，而不是普通 SPEED_DEBUG。 */
+    feed(0x00u, CONTROL_PERIOD_MS);      /* 全白按居中直行 */
+    CHECK(app_state() == ST_TRACK_SLOW);
+    CHECK(pwm_l() == duty_of(SPEED_COMPLEX));
+    CHECK(pwm_r() == duty_of(SPEED_COMPLEX));
+
+    feed(0x03u, CONTROL_PERIOD_MS);      /* 左+中压黑：原地左转，内轮反转外轮正转 */
+    CHECK(app_state() == ST_TRACK_SLOW);
+    CHECK(pwm_l() == duty_of(SPEED_COMPLEX_PIVOT_IN));
+    CHECK(pwm_r() == duty_of(SPEED_COMPLEX_PIVOT_OUT));
+    CHECK(stub_reversed(PWM_L_CH) && !stub_reversed(PWM_R_CH));
+
+    feed(0x01u, CONTROL_PERIOD_MS);      /* 仅左压黑：内轮反转急左修 */
+    CHECK(app_state() == ST_TRACK_SLOW);
+    CHECK(pwm_l() == duty_of(SPEED_COMPLEX_HARD_SLOW));
+    CHECK(pwm_r() == duty_of(SPEED_COMPLEX_HARD_FAST));
+    CHECK(stub_reversed(PWM_L_CH) && !stub_reversed(PWM_R_CH));
+
+    feed(0x06u, CONTROL_PERIOD_MS);      /* 右+中压黑：原地右转，内轮反转外轮正转 */
+    CHECK(app_state() == ST_TRACK_SLOW);
+    CHECK(pwm_l() == duty_of(SPEED_COMPLEX_PIVOT_OUT));
+    CHECK(pwm_r() == duty_of(SPEED_COMPLEX_PIVOT_IN));
+    CHECK(!stub_reversed(PWM_L_CH) && stub_reversed(PWM_R_CH));
+
+    feed(0x04u, CONTROL_PERIOD_MS);      /* 仅右压黑：内轮反转急右修 */
+    CHECK(app_state() == ST_TRACK_SLOW);
+    CHECK(pwm_l() == duty_of(SPEED_COMPLEX_HARD_FAST));
+    CHECK(pwm_r() == duty_of(SPEED_COMPLEX_HARD_SLOW));
+    CHECK(!stub_reversed(PWM_L_CH) && stub_reversed(PWM_R_CH));
+
+    /* 慢速段里同样做十字去抖：不足 CROSS_DEBOUNCE_MS 不计 p5。 */
+    feed(0x02u, CONTROL_PERIOD_MS);
+    feed(0x07u, CROSS_DEBOUNCE_MS - CONTROL_PERIOD_MS);
+    CHECK(app_state() == ST_TRACK_SLOW);
+    CHECK(app_cross_count() == 4u);
+    feed(0x02u, CONTROL_PERIOD_MS);
+
+    /* p5 左转：慢速段里识别十字仍查同一张路线表，左转找线后恢复普通循迹。 */
+    pass_left_turn(5u, 0u);
+    CHECK(app_state() == ST_TRACK);
+    CHECK(app_cross_count() == 5u);
+    feed(0x02u, CONTROL_PERIOD_MS);
+    CHECK(pwm_l() == duty_of(SPEED_DEBUG));
+    CHECK(pwm_r() == duty_of(SPEED_DEBUG));
 }
 
 static void test_full_route(void)
@@ -173,7 +233,7 @@ static void test_full_route(void)
     uint32_t start_ms = begin_track();
     uint32_t frozen;
 
-    printf("basic turn: full basic-map route (11 crosses, 2 left turns, climb T-stop)\n");
+    printf("complex flex: full complex-map route (8 crosses, 3 left turns, slow flex section, climb T-stop)\n");
 
     /* 去抖：只黑 6ms（< CROSS_DEBOUNCE_MS）不算十字；回白地后重新计时。 */
     feed(0x07u, CROSS_DEBOUNCE_MS - CONTROL_PERIOD_MS);
@@ -186,23 +246,20 @@ static void test_full_route(void)
 
     pass_straight(1u);
     pass_straight(2u);
-    pass_left_turn(3u);      /* 左上角：向西 -> 向南 */
-    pass_straight(4u);
-    pass_straight(5u);
-    pass_left_turn(6u);      /* 左下角：向南 -> 向东 */
+    pass_left_turn(3u, 0u);      /* 左上角：向西 -> 向南，普通速度 */
+    pass_left_turn(4u, 1u);      /* 左侧第 2 个交叉：左转后进入复杂曲线慢速闭环段 */
+    pass_left_turn(5u, 0u);      /* 曲线接底边：左转出复杂段，恢复普通速度 */
+    pass_straight(6u);
     pass_straight(7u);
-    pass_straight(8u);
-    pass_straight(9u);
-    pass_straight(10u);
 
-    /* p11 = ROUTE_CLIMB：进入上坡（ST_CLIMB），不再看探头，定时直行满 CLIMB_RUN_MS 停车。 */
+    /* p8 = ROUTE_CLIMB：进入上坡（ST_CLIMB），不再看探头，定时直行满 CLIMB_RUN_MS 停车。 */
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
-    CHECK(app_cross_count() == 11u);
+    CHECK(app_cross_count() == 8u);
     CHECK(app_state() == ST_CLIMB);
     CHECK(app_fwd_laps() == 0u);
     CHECK(run_timer_is_running() == 1u);
 
-    /* 确认 p11 当拍即开始计时；满 CLIMB_RUN_MS 前 1 拍仍直行，满时当拍停表抱闸。 */
+    /* 确认 p8 当拍即开始计时；满 CLIMB_RUN_MS 前 1 拍仍直行，满时当拍停表抱闸。 */
     {
         uint32_t t_stop = millis() + CLIMB_RUN_MS;
         feed(0x02u, CLIMB_RUN_MS - CONTROL_PERIOD_MS);
@@ -227,7 +284,7 @@ static void test_full_route(void)
     feed(0x02u, 300u);
     CHECK(app_state() == ST_DONE);
     CHECK(app_fwd_laps() == 1u);
-    CHECK(app_cross_count() == 11u);
+    CHECK(app_cross_count() == 8u);
     CHECK(run_timer_elapsed_ms(millis()) == frozen);
     CHECK(stub_braked(0) && stub_braked(1));
 }
@@ -293,6 +350,7 @@ static void test_turn_timeout(void)
 int main(void)
 {
     test_full_route();
+    test_slow_closed_loop_and_exit();
     test_turn_overshoot();
     test_turn_timeout();
     printf("test_basic_turn: %s (%d checks, %d failures)\n",

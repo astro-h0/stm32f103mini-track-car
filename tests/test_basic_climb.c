@@ -1,6 +1,6 @@
 /**
  * @file    test_basic_climb.c
- * @brief   初级地图上坡分支联调：p11 后进入定时直行（完全忽略循迹探头），
+ * @brief   复杂地图上坡分支联调：p8 后进入定时直行（完全忽略循迹探头），
  *          满 CLIMB_RUN_MS 当拍停表抱闸、ST_DONE 冻结时间与制动保持。
  */
 #include <stdio.h>
@@ -80,7 +80,7 @@ static int status_differs(const uint8_t *a, const uint8_t *b)
     return memcmp(a + 7u * FB_PAGE, b + 7u * FB_PAGE, FB_PAGE) != 0;
 }
 
-/* ---------------- 跑到 p11（复用转弯分支的路线行为） ---------------- */
+/* ---------------- 跑到 p8（复用转弯分支的路线行为） ---------------- */
 
 static uint32_t begin_track(void)
 {
@@ -128,8 +128,9 @@ static void pass_straight(uint8_t expect_p)
     CHECK(app_cross_count() == expect_p);
 }
 
-/* 左转后直接喂中线压黑：3 拍内找回中线回 ST_TRACK（方向细节由 test_basic_turn 覆盖）。 */
-static void pass_left_turn(uint8_t expect_p)
+/* 左转后直接喂中线压黑：3 拍内找回中线回 ST_TRACK/ST_TRACK_SLOW
+ * （方向细节由 test_basic_turn 覆盖）。 */
+static void pass_left_turn(uint8_t expect_p, uint8_t slow_after)
 {
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == expect_p);
@@ -139,32 +140,29 @@ static void pass_left_turn(uint8_t expect_p)
     CHECK(app_state() == ST_TURN_LEFT);
 
     feed(0x02u, CONTROL_PERIOD_MS);
-    CHECK(app_state() == ST_TRACK);
+    CHECK(app_state() == (slow_after ? ST_TRACK_SLOW : ST_TRACK));
     CHECK(app_cross_count() == expect_p);
 
     arm_after_clear();
     CHECK(app_cross_count() == expect_p);
 }
 
-/* 走完整条平路线到 p11 确认 ROUTE_CLIMB（确认当拍即 s_enter），返回起步时刻。 */
-static uint32_t run_to_p11_climb(void)
+/* 走完整条平路线到 p8 确认 ROUTE_CLIMB（确认当拍即 s_enter），返回起步时刻。 */
+static uint32_t run_to_p8_climb(void)
 {
     uint32_t start_ms = begin_track();
 
     pass_straight(1u);
     pass_straight(2u);
-    pass_left_turn(3u);
-    pass_straight(4u);
-    pass_straight(5u);
-    pass_left_turn(6u);
+    pass_left_turn(3u, 0u);
+    pass_left_turn(4u, 1u);   /* p4 后进入复杂曲线慢速闭环段 */
+    pass_left_turn(5u, 0u);   /* p5 出复杂段恢复普通速度 */
+    pass_straight(6u);
     pass_straight(7u);
-    pass_straight(8u);
-    pass_straight(9u);
-    pass_straight(10u);
 
     /* CROSS_DEBOUNCE_MS + 1 拍：确认十字恰好落在最后一拍，返回时刚进 ST_CLIMB 尚未输出。 */
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
-    CHECK(app_cross_count() == 11u);
+    CHECK(app_cross_count() == 8u);
     CHECK(app_state() == ST_CLIMB);
     CHECK(app_fwd_laps() == 0u);
     return start_ms;
@@ -177,10 +175,10 @@ static void test_climb_timed_straight_ignores_sensors(void)
     uint32_t t_stop;
     uint32_t frozen;
 
-    printf("basic climb: p11 -> timed straight CLIMB_PWM (%u ms), sensors ignored\n",
+    printf("complex climb: p8 -> timed straight CLIMB_PWM (%u ms), sensors ignored\n",
            (unsigned)CLIMB_RUN_MS);
 
-    start_ms = run_to_p11_climb();
+    start_ms = run_to_p8_climb();
     t_enter = millis();
     t_stop = t_enter + CLIMB_RUN_MS;
     CHECK(app_fault_code() == 0u);
@@ -193,13 +191,13 @@ static void test_climb_timed_straight_ignores_sensors(void)
             uint8_t mask;
             uint32_t ms;
         } seq[] = {
-            { 0x07u, 100u },   /* 仍在 p11 全黑区也不停 */
-            { 0x06u, 100u },   /* 左+中压黑也不停 */
-            { 0x04u, 100u },   /* 只有左压黑也不停 */
-            { 0x00u, 300u },   /* 全白（上坡板丢线）继续直行 */
-            { 0x02u, 300u },
-            { 0x01u, 100u },
-            { 0x03u, 100u },
+            { 0x07u, 60u },   /* 仍在 p8 全黑区也不停 */
+            { 0x06u, 60u },   /* 左+中压黑也不停 */
+            { 0x04u, 60u },   /* 只有左压黑也不停 */
+            { 0x00u, 200u },  /* 全白（上坡板丢线）继续直行 */
+            { 0x02u, 200u },
+            { 0x01u, 60u },
+            { 0x03u, 60u },
         };
         unsigned i;
         uint32_t used = 0u;
@@ -214,7 +212,7 @@ static void test_climb_timed_straight_ignores_sensors(void)
             CHECK(!stub_reversed(PWM_L_CH) && !stub_reversed(PWM_R_CH));
         }
 
-        /* 剩余时间继续任意探头状态，直到满 3s 前 1 拍仍是直行。 */
+        /* 剩余时间继续任意探头状态，直到满 CLIMB_RUN_MS 前 1 拍仍是直行。 */
         feed(0x07u, CLIMB_RUN_MS - CONTROL_PERIOD_MS - used);
         CHECK(app_state() == ST_CLIMB);
         CHECK(app_fwd_laps() == 0u);
@@ -227,7 +225,7 @@ static void test_climb_timed_straight_ignores_sensors(void)
     feed(0x04u, CONTROL_PERIOD_MS);
     CHECK(app_state() == ST_STOP);
     CHECK(app_fwd_laps() == 1u);
-    CHECK(app_cross_count() == 11u);
+    CHECK(app_cross_count() == 8u);
     CHECK(app_fault_code() == 0u);
     CHECK(run_timer_is_running() == 0u);
     CHECK(stub_braked(0) && stub_braked(1));
@@ -259,7 +257,7 @@ static void test_climb_timed_straight_ignores_sensors(void)
     feed(0x02u, 150u);
     CHECK(app_state() == ST_DONE);
     CHECK(app_fwd_laps() == 1u);
-    CHECK(app_cross_count() == 11u);
+    CHECK(app_cross_count() == 8u);
     CHECK(app_fault_code() == 0u);
     CHECK(run_timer_is_running() == 0u);
     CHECK(run_timer_elapsed_ms(millis()) == frozen);
@@ -273,28 +271,25 @@ static void test_climb_timed_straight_ignores_sensors(void)
 
 static void test_climb_oled_status(void)
 {
-    uint8_t fb_p10[FB_SIZE];
-    uint8_t fb_p11[FB_SIZE];
+    uint8_t fb_p7[FB_SIZE];
+    uint8_t fb_p8[FB_SIZE];
     uint32_t start_ms = begin_track();
 
-    printf("basic climb: OLED progress/status show CLIMB at p11, STOP after timed stop\n");
+    printf("complex climb: OLED progress/status show CLIMB at p8, STOP after timed stop\n");
 
     pass_straight(1u);
     pass_straight(2u);
-    pass_left_turn(3u);
-    pass_straight(4u);
-    pass_straight(5u);
-    pass_left_turn(6u);
+    pass_left_turn(3u, 0u);
+    pass_left_turn(4u, 1u);
+    pass_left_turn(5u, 0u);
+    pass_straight(6u);
     pass_straight(7u);
-    pass_straight(8u);
-    pass_straight(9u);
-    pass_straight(10u);
-    memcpy(fb_p10, stub_oled_fb(), sizeof(fb_p10));
+    memcpy(fb_p7, stub_oled_fb(), sizeof(fb_p7));
 
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_state() == ST_CLIMB);
-    memcpy(fb_p11, stub_oled_fb(), sizeof(fb_p11));
-    CHECK(status_differs(fb_p10, fb_p11));    /* 状态条 TRACK -> CLIMB */
+    memcpy(fb_p8, stub_oled_fb(), sizeof(fb_p8));
+    CHECK(status_differs(fb_p7, fb_p8));      /* 状态条 TRACK -> CLIMB */
 
     feed(0x00u, CLIMB_RUN_MS);
     CHECK(app_state() == ST_STOP);
@@ -303,7 +298,7 @@ static void test_climb_oled_status(void)
     {
         uint8_t fb_stop[FB_SIZE];
         memcpy(fb_stop, stub_oled_fb(), sizeof(fb_stop));
-        CHECK(status_differs(fb_p11, fb_stop));  /* 状态条 CLIMB -> STOP */
+        CHECK(status_differs(fb_p8, fb_stop));  /* 状态条 CLIMB -> STOP */
     }
 }
 
