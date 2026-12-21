@@ -19,6 +19,7 @@ typedef enum {
     ST_TRACK,         /* 普通循迹中，检测并统计十字 */
     ST_TRACK_SLOW,    /* 复杂曲线低速闭环循迹中，同样检测并统计十字 */
     ST_GO_STRAIGHT,   /* 十字处直行通过：固定同速保持 STRAIGHT_HOLD_MS */
+    ST_PRE_LEFT,      /* p5 确认后：先直行 P5_PRE_LEFT_MS，再进入左转 90° */
     ST_TURN_LEFT,     /* 十字处原地左转 90° + 慢速找线 */
     ST_TURN_RIGHT,    /* 十字处原地右转 90° + 慢速找线 */
     ST_CLIMB,         /* 上坡：忽略探头定时直行，满 CLIMB_RUN_MS 后停车 */

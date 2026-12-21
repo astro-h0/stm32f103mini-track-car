@@ -141,7 +141,19 @@ static void pass_left_turn(uint8_t expect_p, uint8_t slow_after)
 {
     feed(0x07u, CROSS_DEBOUNCE_MS + CONTROL_PERIOD_MS);
     CHECK(app_cross_count() == expect_p);
-    CHECK(app_state() == ST_TURN_LEFT);
+
+    if (expect_p == 5u) {
+        /* p5 先直行 P5_PRE_LEFT_MS，再进入和 p3/p4 一样的左转。 */
+        CHECK(app_state() == ST_PRE_LEFT);
+        feed(0x00u, P5_PRE_LEFT_MS - CONTROL_PERIOD_MS);
+        CHECK(app_state() == ST_PRE_LEFT);
+        CHECK(pwm_l() == duty_of(SPEED_COMPLEX));
+        CHECK(pwm_r() == duty_of(SPEED_COMPLEX));
+        feed(0x00u, CONTROL_PERIOD_MS);
+        CHECK(app_state() == ST_TURN_LEFT);
+    } else {
+        CHECK(app_state() == ST_TURN_LEFT);
+    }
 
     /* 旋转阶段：左轮正转、右轮反转（车体向左原地转）。 */
     feed(0x00u, CONTROL_PERIOD_MS);

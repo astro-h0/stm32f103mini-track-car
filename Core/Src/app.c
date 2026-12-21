@@ -351,6 +351,14 @@ static void confirm_cross(uint32_t now)
 
     s_turn_to_slow = (cmd == ROUTE_LEFT_SLOW) ? 1u : 0u;
 
+    /* p5 特例：先慢速直行 P5_PRE_LEFT_MS 让车身对正路口，再左转 90°；
+     * p3/p4 仍然立即左转，不受影响。 */
+    if (cmd == ROUTE_LEFT && s_cross_no == 5u) {
+        display_show_status("GO");
+        go(ST_PRE_LEFT, now);
+        return;
+    }
+
     switch (cmd) {
     case ROUTE_LEFT:
     case ROUTE_LEFT_SLOW:
@@ -721,6 +729,18 @@ static void step(uint32_t now)
     case ST_GO_STRAIGHT:
         led_set(1);
         straight_step(now, mask);
+        break;
+
+    case ST_PRE_LEFT:
+        /* p5 黑十字确认后：先按当前慢速直行 P5_PRE_LEFT_MS，再进入左转 90°。 */
+        led_set(1);
+        if ((uint32_t)(now - s_enter) >= P5_PRE_LEFT_MS) {
+            display_show_status("LEFT");
+            go(ST_TURN_LEFT, now);
+            turn_step(now, mask, 1u);
+            break;
+        }
+        out_pwm((int16_t)SPEED_COMPLEX, (int16_t)SPEED_COMPLEX);
         break;
 
     case ST_TURN_LEFT:
