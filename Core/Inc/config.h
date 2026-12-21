@@ -188,9 +188,10 @@
 #endif
 
 /* 复杂段调试：三路全黑时立即抱闸停在原地并显示 ALLBLK，方便现场观察；
- * 1 = 停住锁存（当前调试用）；0 = 恢复按 p5 十字检测并左转。 */
+ * 1 = 停住锁存（仅调试观察，会拦截 p5 十字确认）；
+ * 0 = 恢复正常 p5 十字检测并左转（完整路线运行必须为 0）。 */
 #ifndef B2_DEBUG_STOP_ON_BLACK
-#define B2_DEBUG_STOP_ON_BLACK 1
+#define B2_DEBUG_STOP_ON_BLACK 0
 #endif
 
 /* 复杂段屏蔽第一次三路全黑：第一次全黑当作误检忽略，不计十字、不刹车，
@@ -215,7 +216,7 @@
  * 已视为经过 p4（十字序号=4），复杂段尽头遇到下一个黑十字仍按 p5(LEFT) 执行。
  * 0 = 保持原来的 K1 启动、下坡、路线完整流程。 */
 #ifndef B2_DIRECT_START_SLOW
-#define B2_DIRECT_START_SLOW   1
+#define B2_DIRECT_START_SLOW   0
 #endif
 
 /* ===================== 18. 复杂地图：p4 后复杂曲线慢速闭环循迹 ===================== */
