@@ -576,6 +576,11 @@
               <FilePath>..\Core\Src\app.c</FilePath>
             </File>
             <File>
+              <FileName>route.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\route.c</FilePath>
+            </File>
+            <File>
               <FileName>display.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\display.c</FilePath>

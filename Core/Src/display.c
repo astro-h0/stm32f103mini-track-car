@@ -432,6 +432,36 @@ void display_show_readings(uint32_t elapsed_ms, const telemetry_frame_t *f)
     oled_refresh();
 }
 
+static const char *route_cmd_text(route_cmd_t cmd)
+{
+    switch (cmd) {
+    case ROUTE_STRAIGHT: return "STRAIGHT";
+    case ROUTE_LEFT:     return "LEFT";
+    case ROUTE_RIGHT:    return "RIGHT";
+    case ROUTE_CLIMB:    return "CLIMB";
+    case ROUTE_STOP:
+    default:             return "STOP";
+    }
+}
+
+void display_show_progress(uint8_t cross_no, route_cmd_t cmd)
+{
+    char line[OLED_TEXT_COLUMNS + 1u];
+
+    /* 进度行占 y=24..30（页 3）；顺带清掉页 4（y=32..39），
+     * 避免残留旧遥测行。顶部时间区与底部状态条不动。 */
+    fb_clear_rows((int)OLED_READINGS_Y, (int)OLED_READINGS_Y + 16);
+
+    if (cross_no == 0u) {
+        snprintf(line, sizeof(line), "P=00 ----");
+    } else {
+        snprintf(line, sizeof(line), "P=%02u %s", (unsigned)cross_no,
+                 route_cmd_text(cmd));
+    }
+    draw_readings_row(OLED_READINGS_Y, line);
+    oled_refresh();
+}
+
 void display_show_status(const char *status)
 {
     char text[OLED_STATUS_MAX];
